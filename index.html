@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#f5f7fb">
   <title>Ledgerly — Credit card monitor</title>
-  <link rel="stylesheet" href="styles.css?v=20261206-people-income-person-filter">
+  <link rel="stylesheet" href="styles.css?v=20261212-legend-alignment-1">
 </head>
 <body>
   <main id="auth-view" class="auth-view" hidden></main>
@@ -19,7 +19,10 @@
       <nav class="main-nav" aria-label="Main navigation">
         <button class="nav-link active" data-page="dashboard"><span class="nav-icon">◫</span>Overview</button>
         <button class="nav-link" data-page="monthly"><span class="nav-icon">▦</span>Monthly sheet</button>
-        <button class="nav-link" data-page="expenses"><span class="nav-icon">¤</span>Monthly expenses</button>
+        <div class="nav-group">
+          <button class="nav-link" data-page="expenses"><span class="nav-icon">¤</span>Monthly expenses</button>
+          <button class="nav-link nav-sub-link" data-page="expense-types"><span class="nav-icon">↳</span>Expense types</button>
+        </div>
         <div class="nav-divider"></div>
         <div class="nav-caption">MANAGE</div>
         <button class="nav-link" data-page="cards"><span class="nav-icon">▣</span>My cards</button>
@@ -41,6 +44,6 @@
   </div>
   <div id="modal-root"></div>
   <div id="toast-root" class="toast-root" aria-live="polite"></div>
-  <script type="module" src="app.js?v=20261206-people-income-person-filter"></script>
+  <script type="module" src="app.js?v=20261212-legend-alignment-1"></script>
 </body>
 </html>

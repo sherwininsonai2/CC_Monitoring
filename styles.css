@@ -265,6 +265,8 @@ td strong { color: #384456; font-weight: 600; }
 .sheet-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin: -10px 0 14px; }
 .sheet-toolbar .period-controls { color: #7f8a9a; font-size: 10px; }
 .sheet-toolbar select { border: 1px solid #e5e8ef; border-radius: 7px; background: #fff; padding: 8px 24px 8px 10px; color: #4c5768; font-size: 11px; }
+.sheet-total-toggle { display: inline-flex; align-items: center; gap: 5px; color: #596577; white-space: nowrap; cursor: pointer; }
+.sheet-total-toggle input { width: 14px; height: 14px; margin: 0; accent-color: var(--purple); }
 .sheet-tip { color: #99a3b1; font-size: 9px; }
 .sheet-section-heading { display: flex; justify-content: space-between; align-items: center; gap: 14px; margin: 24px 0 12px; }
 .sheet-section-heading h2 { color: #344052; font-size: 15px; margin: 0; }
@@ -293,40 +295,44 @@ td strong { color: #384456; font-weight: 600; }
 .monthly-sheet .sheet-total-row th,.monthly-sheet .sheet-total-row td { position: sticky; bottom: 0; z-index: 2; background: #f3f5f9; color: #364154; font-weight: 700; border-top: 1px solid #dfe4ec; }
 .monthly-sheet .sheet-total-row .sheet-card-cell { z-index: 4; }
 .monthly-sheet .sheet-total-row .sheet-unpaid { color: #ac554b; }
-.direct-monthly-sheet { min-width: 1700px; }
+.direct-monthly-sheet { --card-column-width: 140px; --detail-column-width: 110px; --month-column-width: 108px; --total-column-width: 118px; width: 100%; min-width: 100%; table-layout: fixed; }
 .direct-monthly-sheet .month-groups th:not(:first-child) { border-left: 2px solid #e2def8; }
-.direct-monthly-sheet .sheet-card-head { min-width: 160px; width: 160px; left: 0; z-index: 5; text-align: left; }
-.direct-monthly-sheet .sheet-card-subhead { position: sticky; left: 160px; z-index: 5; min-width: 116px; width: 116px; text-align: left; background: #f3f5f9 !important; color: #596577 !important; border-left: 1px solid #e6e9ef !important; }
-.direct-monthly-sheet .sheet-card-name { position: sticky; left: 0; z-index: 2; min-width: 160px; width: 160px; max-width: 160px; text-align: left; white-space: normal; vertical-align: middle; background: #f8f9fc; box-shadow: 3px 0 6px #2935490a; }
+.direct-monthly-sheet .sheet-card-head { position: sticky; left: 0; z-index: 8; min-width: var(--card-column-width); width: var(--card-column-width); text-align: left; background: #f3f5f9 !important; }
+.direct-monthly-sheet .sheet-card-subhead { position: sticky; left: var(--card-column-width); z-index: 8; min-width: var(--detail-column-width); width: var(--detail-column-width); text-align: left; background: #f3f5f9 !important; color: #596577 !important; border-left: 1px solid #e6e9ef !important; box-shadow: 3px 0 6px #2935490a; }
+.direct-monthly-sheet .sheet-card-name { position: sticky; left: 0; z-index: 5; min-width: var(--card-column-width); width: var(--card-column-width); max-width: var(--card-column-width); text-align: left; white-space: normal; vertical-align: middle; background: #f8f9fc; box-shadow: 3px 0 6px #2935490a; }
 .direct-monthly-sheet .sheet-card-name strong,.direct-monthly-sheet .sheet-card-name span,.direct-monthly-sheet .sheet-card-name small { display: block; }
 .direct-monthly-sheet .sheet-card-name strong { color: #364154; font-size: 10px; }
 .direct-monthly-sheet .sheet-card-name span { color: #858f9f; font-size: 8px; margin-top: 4px; }
 .direct-monthly-sheet .sheet-card-name small { color: #8994a4; font-size: 8px; line-height: 1.5; margin-top: 7px; }
-.direct-monthly-sheet .sheet-row-label { position: sticky; left: 160px; z-index: 2; min-width: 116px; width: 116px; text-align: left; background: #fbfbfd; color: #637083; font-size: 9px; }
-.direct-monthly-sheet .sheet-data-row td { min-width: 120px; height: 27px; padding: 2px 5px; }
-.direct-monthly-sheet .sheet-edit-input { width: 100%; min-width: 105px; height: 22px; padding: 2px 5px; border: 1px solid transparent; border-radius: 4px; color: #364154; background: transparent; text-align: right; font-size: 9px; font-variant-numeric: tabular-nums; outline: none; }
+.direct-monthly-sheet .sheet-row-label { position: sticky; left: var(--card-column-width); z-index: 5; min-width: var(--detail-column-width); width: var(--detail-column-width); text-align: left; background: #fbfbfd; color: #637083; font-size: 9px; box-shadow: 3px 0 6px #2935490a; }
+.direct-monthly-sheet .sheet-data-row td { min-width: var(--month-column-width); height: 27px; padding: 2px 4px; }
+.direct-monthly-sheet .sheet-edit-input { width: 100%; min-width: 0; height: 22px; padding: 2px 4px; border: 1px solid transparent; border-radius: 4px; color: #364154; background: transparent; text-align: right; font-size: 9px; font-variant-numeric: tabular-nums; outline: none; }
 .direct-monthly-sheet .sheet-edit-input:hover { border-color: #e3e0f4; background: #faf9ff; }
 .direct-monthly-sheet .sheet-edit-input:focus { border-color: #8c82e8; background: #fff; box-shadow: 0 0 0 2px #8277e81a; }
-.direct-monthly-sheet .sheet-date-input { min-width: 133px; height: 22px; font-size: 9px; }
+.direct-monthly-sheet .sheet-date-input { min-width: 0; height: 22px; font-size: 9px; }
 .direct-monthly-sheet .sheet-due-date-control { display: flex; align-items: center; gap: 2px; }
 .direct-monthly-sheet .sheet-due-date-control .due-date-info { flex: 0 0 14px; margin-left: 0; }
-.direct-monthly-sheet td.due-date-overdue .sheet-date-input { color: #b83f49; background: #fff0f0; }
-.direct-monthly-sheet td.due-date-soon .sheet-date-input { color: #a85b0b; background: #fff4df; }
-.direct-monthly-sheet td.due-date-upcoming .sheet-date-input { color: #90700b; background: #fffbe8; }
-.direct-monthly-sheet td.due-date-paid .sheet-date-input { color: #258662; background: #eaf8f2; }
-.direct-monthly-sheet .sheet-annual-value { min-width: 135px; background: #f8f9fc; color: #354154; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.direct-monthly-sheet .sheet-date-input.due-date-overdue { color: #b83f49; background: #fff0f0; }
+.direct-monthly-sheet .sheet-date-input.due-date-soon { color: #a85b0b; background: #fff4df; }
+.direct-monthly-sheet .sheet-date-input.due-date-upcoming { color: #90700b; background: #fffbe8; }
+.direct-monthly-sheet .sheet-date-input.due-date-paid { color: #258662; background: #eaf8f2; }
+.direct-monthly-sheet .sheet-annual-value { min-width: var(--total-column-width); background: #f8f9fc; color: #354154; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .direct-monthly-sheet .sheet-balance-row td { background: #fbfbfd; font-weight: 700; }
 .direct-monthly-sheet .sheet-card-end th,.direct-monthly-sheet .sheet-card-end td { border-bottom: 3px solid #e5e8ef; }
-.direct-monthly-sheet .sheet-total-row .sheet-row-label { left: 0; z-index: 4; min-width: 276px; width: 276px; }
-.direct-monthly-sheet .sheet-total-row td { min-width: 120px; }
+.direct-monthly-sheet .sheet-total-row .sheet-row-label { left: 0; z-index: 4; min-width: calc(var(--card-column-width) + var(--detail-column-width)); width: calc(var(--card-column-width) + var(--detail-column-width)); }
+.direct-monthly-sheet .sheet-total-row td { min-width: var(--month-column-width); }
 .direct-monthly-sheet .sheet-total-row th,.direct-monthly-sheet .sheet-total-row td { position: static; }
 .direct-monthly-sheet .sheet-total-row .sheet-row-label { position: sticky; left: 0; bottom: auto; z-index: 4; }
+.direct-monthly-sheet .sheet-total-badge { display: inline-block; padding: 3px 6px; border-radius: 4px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.direct-monthly-sheet .sheet-total-badge.sheet-total-amount-due { background: #e8f1ff; color: #315f9e; }
+.direct-monthly-sheet .sheet-total-badge.sheet-total-payments { background: #e8f6ed; color: #28774e; }
+.direct-monthly-sheet .sheet-total-badge.sheet-total-balance { background: #fff4cf; color: #896311; }
 .monthly-sheet-view-mode .page-heading .page-subtitle { display: none; }
 .monthly-sheet-view-mode .direct-monthly-sheet .sheet-data-row th,.monthly-sheet-view-mode .direct-monthly-sheet .sheet-data-row td { height: 21px; padding: 1px 4px; font-size: 8px; }
 .monthly-sheet-view-mode .direct-monthly-sheet .sheet-card-name strong { font-size: 9px; }
 .monthly-sheet-view-mode .direct-monthly-sheet .sheet-card-name span,.monthly-sheet-view-mode .direct-monthly-sheet .sheet-card-name small { font-size: 7px; line-height: 1.25; margin-top: 2px; }
 .monthly-sheet-view-mode .direct-monthly-sheet .sheet-row-label { font-size: 8px; }
-.monthly-sheet-view-mode .direct-monthly-sheet .sheet-view-date { white-space: nowrap; }
+.direct-monthly-sheet .sheet-view-date { display: inline-block; padding: 2px 4px; border-radius: 4px; white-space: nowrap; }
 .monthly-sheet-view-mode .direct-monthly-sheet .due-date-info { width: 12px; height: 12px; font-size: 8px; }
 .monthly-sheet-view-mode .direct-monthly-sheet .sheet-annual-value { min-width: 120px; font-size: 8px; }
 .sheet-view-toggle { white-space: nowrap; }
@@ -343,8 +349,9 @@ td strong { color: #384456; font-weight: 600; }
 .form-field { display: flex; flex-direction: column; gap: 6px; }
 .form-field.full { grid-column: 1/-1; }
 .form-field label { font-size: 10px; font-weight: 600; color: #687385; }
-.form-field input,.form-field select { min-height: 37px; width: 100%; border: 1px solid #e5e8ef; border-radius: 6px; padding: 8px 10px; outline: none; color: #394559; background: #fff; font-size: 11px; }
-.form-field input:focus,.form-field select:focus { border-color: #8c82e8; box-shadow: 0 0 0 3px #8277e81a; }
+.form-field input,.form-field select,.form-field textarea { min-height: 37px; width: 100%; border: 1px solid #e5e8ef; border-radius: 6px; padding: 8px 10px; outline: none; color: #394559; background: #fff; font-size: 11px; }
+.form-field textarea { min-height: 84px; resize: vertical; }
+.form-field input:focus,.form-field select:focus,.form-field textarea:focus { border-color: #8c82e8; box-shadow: 0 0 0 3px #8277e81a; }
 .form-help { color: #9ba4b1; font-size: 9px; line-height: 1.5; }
 .form-actions { display: flex; justify-content: space-between; align-items: center; margin-top: 19px; padding-top: 14px; border-top: 1px solid #eff1f4; }
 .form-actions-right { display: flex; gap: 7px; }
@@ -405,4 +412,150 @@ td strong { color: #384456; font-weight: 600; }
   .form-grid { grid-template-columns: 1fr; }
   .form-field.full { grid-column: auto; }
   .modal-backdrop { padding: 10px; }
+}
+
+/* Readable sizing overrides */
+body { font-size: 16px; }
+.auth-card { width: min(100%, 460px); }
+.auth-card h1 { font-size: 30px; }
+.auth-card p { font-size: 15px; line-height: 1.5; }
+.auth-card .form-field { font-size: 14px; }
+.auth-card .form-field input { min-height: 48px; font-size: 15px; }
+.auth-submit { min-height: 46px; font-size: 15px; }
+.password-toggle,.auth-reset { font-size: 13px; }
+.auth-footnote,.auth-message { font-size: 13px; }
+
+.brand { font-size: 24px; }
+.brand-mark { font-size: 18px; }
+.workspace-label,.nav-caption { font-size: 11px; }
+.nav-link { font-size: 15px; height: 48px; }
+.privacy-note strong { font-size: 12px; }
+.privacy-note p { font-size: 12px; line-height: 1.45; }
+.sidebar-footer { font-size: 9px; }
+.breadcrumb { font-size: 14px; }
+.currency-control { font-size: 12px; }
+.currency-control select { font-size: 13px; }
+.account-email,.local-badge { font-size: 12px; }
+.avatar { width: 34px; height: 34px; font-size: 14px; }
+
+.page-subtitle { font-size: 14px; line-height: 1.5; }
+.eyebrow { font-size: 11px; }
+h1 { font-size: 30px; }
+.button { font-size: 13px; min-height: 38px; }
+.button.small { font-size: 12px; }
+.period-controls select,.period-controls input,
+.select-wrap select { font-size: 13px; min-height: 38px; }
+.metric-label { font-size: 13px; }
+.metric-value { font-size: 28px; }
+.metric-foot { font-size: 12px; line-height: 1.4; }
+.panel-title { font-size: 16px; }
+.panel-caption { font-size: 12px; line-height: 1.4; }
+.chart-label,.chart-coverage,.chart-legend { font-size: 11px; }
+.chart-filter-control label { font-size: 12px; }
+.chart-filter-control select { font-size: 12px; min-height: 36px; }
+.line-chart-axis-label,.line-chart-month-label { font-size: 12px; }
+.card-row-name { font-size: 13px; }
+.card-row-number { font-size: 12px; }
+.card-row-balance { font-size: 13px; }
+.card-row-balance small,.credit-use-legend { font-size: 11px; }
+
+th { font-size: 11px; }
+td { font-size: 13px; }
+.due-date-detail,.due-date-info::after { font-size: 12px; }
+.status-pill { font-size: 11px; }
+.filter-bar input,.filter-bar select { font-size: 13px; min-height: 38px; }
+.report-row,.report-row strong { font-size: 13px; }
+.report-note { font-size: 12px; line-height: 1.5; }
+.empty-state { font-size: 13px; }
+.empty-state strong { font-size: 15px; }
+
+.modal-header h2 { font-size: 19px; }
+.modal-header p,.form-help { font-size: 13px; line-height: 1.5; }
+.form-field label { font-size: 13px; }
+.form-field input,.form-field select,.form-field textarea { min-height: 42px; font-size: 14px; }
+.delete-button { font-size: 13px; }
+.toast { font-size: 13px; }
+.admin-user-row strong { font-size: 14px; }
+.admin-user-row small { font-size: 12px; }
+
+.monthly-sheet-page .page-heading h1 { font-size: 26px; }
+.monthly-sheet-page .page-heading .page-subtitle { font-size: 14px; }
+.monthly-sheet-page .heading-actions .button { font-size: 12px; }
+.sheet-toolbar .period-controls,.sheet-toolbar select { font-size: 13px; }
+.sheet-tip { font-size: 12px; }
+.sheet-section-heading h2 { font-size: 17px; }
+.sheet-section-heading p { font-size: 13px; }
+.monthly-sheet th,.monthly-sheet td { font-size: 12px; }
+.monthly-sheet .month-groups th { font-size: 13px; }
+.monthly-sheet .sheet-card-cell strong { font-size: 13px; }
+.monthly-sheet .sheet-card-cell span,
+.monthly-sheet .sheet-card-cell small { font-size: 11px; }
+.direct-monthly-sheet .sheet-card-name strong { font-size: 13px; }
+.direct-monthly-sheet .sheet-card-name span,
+.direct-monthly-sheet .sheet-card-name small { font-size: 11px; }
+.direct-monthly-sheet .sheet-row-label { font-size: 12px; }
+.direct-monthly-sheet .sheet-edit-input,
+.direct-monthly-sheet .sheet-date-input { font-size: 12px; height: 28px; }
+.direct-monthly-sheet .sheet-data-row td { height: 33px; }
+.monthly-sheet-view-mode .direct-monthly-sheet .sheet-data-row th,
+.monthly-sheet-view-mode .direct-monthly-sheet .sheet-data-row td { height: 27px; font-size: 11px; }
+.monthly-sheet-view-mode .direct-monthly-sheet .sheet-card-name strong { font-size: 12px; }
+.monthly-sheet-view-mode .direct-monthly-sheet .sheet-card-name span,
+.monthly-sheet-view-mode .direct-monthly-sheet .sheet-card-name small,
+.monthly-sheet-view-mode .direct-monthly-sheet .sheet-row-label,
+.monthly-sheet-view-mode .direct-monthly-sheet .sheet-annual-value { font-size: 10px; }
+.month-filter-picker { position: relative; }
+.month-filter-label { color: #7f8a9a; font-size: 13px; }
+.month-filter-trigger { min-width: 140px; min-height: 36px; padding: 8px 26px 8px 9px; border: 1px solid #e5e8ef; border-radius: 7px; background: #fff; color: #4c5768; cursor: pointer; list-style: none; white-space: nowrap; }
+.month-filter-trigger::-webkit-details-marker { display: none; }
+.month-filter-trigger::after { position: absolute; top: 50%; right: 12px; content: "▾"; color: #687385; transform: translateY(-50%); }
+.month-filter-trigger:focus-visible { outline: 2px solid #8c82e8; outline-offset: 2px; }
+.month-filter-menu { position: absolute; top: calc(100% + 6px); left: 0; z-index: 8; width: min(300px,80vw); padding: 12px; border: 1px solid #e5e8ef; border-radius: 8px; background: #fff; box-shadow: 0 8px 24px #17213a20; }
+.month-filter-menu > label { display: block; margin-bottom: 5px; color: #8792a3; font-size: 12px; font-weight: 600; }
+.month-filter-menu input[type="search"] { width: 100%; min-height: 38px; margin-bottom: 8px; padding: 7px 9px; border: 1px solid #e5e8ef; border-radius: 6px; color: #394559; font: inherit; }
+.month-filter-actions { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+.month-filter-actions .button { min-height: 32px; }
+.month-filter-options { display: grid; max-height: 210px; overflow-y: auto; }
+.month-filter-option { display: flex; align-items: center; gap: 9px; padding: 7px 8px; border-radius: 5px; color: #4c5768; cursor: pointer; }
+.month-filter-option:hover { background: #f7f7fd; }
+.month-filter-option input { width: 16px; height: 16px; margin: 0; accent-color: var(--purple); }
+.salary-import-panel { margin-bottom: 16px; }
+.salary-period-controls { justify-content: flex-start; margin: -10px 0 16px; }
+.salary-period-controls .searchable-filter-control { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+.salary-period-controls .month-filter-trigger { min-width: 150px; max-width: min(320px,80vw); overflow: hidden; text-overflow: ellipsis; }
+.salary-accordion { margin-bottom: 14px; }
+.salary-accordion-header { cursor: pointer; list-style: none; }
+.salary-accordion-header::-webkit-details-marker { display: none; }
+.salary-accordion-header::after { flex: 0 0 auto; margin-left: auto; color: #8792a3; content: "＋"; font-size: 15px; }
+.salary-accordion[open] > .salary-accordion-header::after { content: "−"; }
+.salary-accordion-header:focus-visible { outline: 2px solid var(--purple); outline-offset: -3px; }
+.salary-remarks { max-width: 260px; overflow-wrap: anywhere; white-space: normal; }
+.searchable-filter-option { width: 100%; min-height: 32px; padding: 7px 8px; border: 0; border-radius: 5px; background: transparent; color: #4c5768; font: inherit; text-align: left; cursor: pointer; }
+.searchable-filter-option:hover,.searchable-filter-option[aria-selected="true"] { background: #f7f7fd; color: var(--purple); }
+.month-filter-apply { width: 100%; justify-content: center; margin-top: 9px; }
+.sheet-toolbar .searchable-filter-control { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+.sheet-toolbar .searchable-filter-control .month-filter-label { font-size: 10px; line-height: 1; }
+.sheet-toolbar .searchable-filter-control .month-filter-trigger { min-width: 140px; max-width: 170px; overflow: hidden; text-overflow: ellipsis; }
+.direct-monthly-sheet .sheet-date-input { font-size: 10px; }
+
+.import-controls .form-field span,
+.import-controls select,.import-controls input,
+.upload-zone p,.upload-zone strong,.upload-zone input,
+.import-status,.import-error,.import-edit,
+.spreadsheet-import p,.spreadsheet-actions span,
+.template-link,.spreadsheet-import input[type="file"],
+.date-order-control,.date-order-control select,
+.spreadsheet-file-name,.spreadsheet-mapping select,
+.ocr-import summary { font-size: 13px; }
+.spreadsheet-import h2,.import-results-header strong { font-size: 15px; }
+.import-results-header span,.calculated-due-preview { font-size: 12px; }
+
+@media (max-width: 740px) {
+  .nav-link { font-size: 9px; }
+  .breadcrumb { font-size: 12px; }
+  h1 { font-size: 26px; }
+  .page-subtitle { font-size: 13px; }
+  .metric-label { font-size: 12px; }
+  .metric-value { font-size: 22px; }
+  .metric-foot { font-size: 11px; }
 }

@@ -17,7 +17,7 @@ export const auth = getAuth(app);
 export const firebaseConfigReady = !Object.values(firebaseConfig).some((value) => String(value).includes("YOUR_") || value === "SENDER_ID" || value === "APP_ID");
 const db = getFirestore(app);
 const functions = getFunctions(app);
-const dataCollections = ["cards", "people", "transactions", "payments", "incomes", "monthlyStatements"];
+const dataCollections = ["cards", "people", "transactions", "payments", "incomes", "monthlyStatements", "expenses", "expenseTypes"];
 
 export function watchUserAccess(uid, onInactive, onError) {
   return onSnapshot(doc(db, "userAccess", uid), (snapshot) => {

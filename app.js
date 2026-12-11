@@ -16,15 +16,30 @@ import {
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
 
   const STORAGE_KEY = "ledgerly.credit-monitor.v1";
-  const blankFinanceState = () => ({ cards: [], people: [], transactions: [], payments: [], incomes: [], monthlyStatements: [], currency: "PHP" });
+  const defaultExpenseTypes = () => [
+    { id: "expense-type-rent", name: "Rent" },
+    { id: "expense-type-grocery", name: "Grocery" },
+    { id: "expense-type-rice", name: "Rice" },
+    { id: "expense-type-gas", name: "Gas" }
+  ];
+  const blankFinanceState = () => ({ cards: [], people: [], transactions: [], payments: [], incomes: [], monthlyStatements: [], expenses: [], expenseTypes: [], currency: "PHP" });
   const pageTitles = {
     dashboard: "Overview",
     monthly: "Monthly sheet",
+    expenses: "Monthly expenses",
     transactions: "Transactions",
     import: "Import statement",
     payments: "Payments",
     cards: "My cards",
     people: "People & income"
+  };
+  const temporarilyHiddenPages = new Set(["transactions", "import", "payments"]);
+  const salaryCategoryLabels = {
+    regular: "Regular salary",
+    bonus: "Bonus",
+    adjustment: "Adjustment",
+    "13th-month": "13th month",
+    other: "Other"
   };
   const today = new Date();
   const currentMonth = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}`;
@@ -39,12 +54,55 @@ import {
   let activePage = "dashboard";
   let monthlyCardFilterId = sessionStorage.getItem("ledgerly.monthly-card-filter") || "";
   let monthlySheetViewMode = sessionStorage.getItem("ledgerly.monthly-sheet-view-mode") === "view" ? "view" : "edit";
+  let monthlySheetShowSelectedTotal = sessionStorage.getItem("ledgerly.monthly-sheet-show-selected-total") !== "false";
+  const storedUtilizationMonth = sessionStorage.getItem("ledgerly.utilization-month") || "";
+  let utilizationMonth = /^\d{4}-(?:0[1-9]|1[0-2])$/.test(storedUtilizationMonth) ? storedUtilizationMonth : currentMonth;
+  const storedMonthlySheetPayrollCutoff = sessionStorage.getItem("ledgerly.monthly-sheet-payroll-cutoff") || "";
+  let monthlySheetPayrollCutoff = ["all", "15", "30"].includes(storedMonthlySheetPayrollCutoff)
+    ? storedMonthlySheetPayrollCutoff
+    : today.getDate() <= 15 ? "15" : "30";
+  const storedMonthlySheetMonths = sessionStorage.getItem("ledgerly.monthly-sheet-months");
+  let monthlySheetMonths;
+  if (storedMonthlySheetMonths !== null) {
+    monthlySheetMonths = [...new Set(storedMonthlySheetMonths.split(",")
+      .filter((month) => /^(?:[0-9]|1[01])$/.test(month))
+      .map(Number))].sort((a, b) => a - b);
+  } else {
+    const storedStartMonth = sessionStorage.getItem("ledgerly.monthly-sheet-start-month");
+    const storedEndMonth = sessionStorage.getItem("ledgerly.monthly-sheet-end-month");
+    let startMonth = Number(storedStartMonth ?? Math.max(0, today.getMonth() - 1));
+    let endMonth = Number(storedEndMonth ?? Math.min(11, today.getMonth() + 1));
+    if (!Number.isInteger(startMonth) || startMonth < 0 || startMonth > 11) startMonth = 0;
+    if (!Number.isInteger(endMonth) || endMonth < 0 || endMonth > 11) endMonth = 11;
+    if (startMonth > endMonth) endMonth = startMonth;
+    monthlySheetMonths = Array.from({ length: endMonth - startMonth + 1 }, (_, offset) => startMonth + offset);
+  }
+  if (!monthlySheetMonths.length) monthlySheetMonths = Array.from({ length: 12 }, (_, index) => index);
   let dashboardChartCardFilterId = sessionStorage.getItem("ledgerly.dashboard-chart-card-filter") || "";
   let dashboardChartSortBy = sessionStorage.getItem("ledgerly.dashboard-chart-sort") === "paid" ? "paid" : "due";
   let dashboardLineChartCardFilterId = sessionStorage.getItem("ledgerly.dashboard-line-chart-card-filter") || "";
   let periodMonth = currentMonth;
   let periodMode = "month";
   let reportYear = today.getFullYear();
+  const storedPeopleIncomeYear = sessionStorage.getItem("ledgerly.people-income-year");
+  let peopleIncomeYear = /^\d{4}$/.test(storedPeopleIncomeYear || "") ? Number(storedPeopleIncomeYear) : today.getFullYear();
+  let peopleIncomePersonId = sessionStorage.getItem("ledgerly.people-income-person") || "";
+  const storedPeopleIncomeMonths = sessionStorage.getItem("ledgerly.people-income-months");
+  let peopleIncomeMonths = storedPeopleIncomeMonths === null
+    ? [today.getMonth()]
+    : [...new Set(storedPeopleIncomeMonths.split(",")
+      .filter((month) => /^(?:[0-9]|1[01])$/.test(month))
+      .map(Number))].sort((a, b) => a - b);
+  if (!peopleIncomeMonths.length) peopleIncomeMonths = [today.getMonth()];
+  let salaryFormPersonId = sessionStorage.getItem("ledgerly.salary-form-person") || "";
+  const storedSalaryFormMonth = sessionStorage.getItem("ledgerly.salary-form-month") || "";
+  let salaryFormMonth = /^\d{4}-(?:0[1-9]|1[0-2])$/.test(storedSalaryFormMonth) ? storedSalaryFormMonth : currentMonth;
+  let salaryImportState = null;
+  let expenseImportState = null;
+  let expenseReportMonth = String(today.getMonth() + 1).padStart(2, "0");
+  let expenseReportYear = today.getFullYear();
+  let salaryPeopleExpanded = sessionStorage.getItem("ledgerly.salary-people-expanded") === "true";
+  let salaryEntriesExpanded = sessionStorage.getItem("ledgerly.salary-entries-expanded") === "true";
   let reportBasis = "dueDate";
   let transactionSearch = "";
   let importState = { fileName: "", rows: [], error: "", progress: "", busy: false, mode: "spreadsheet", spreadsheetHeaders: [], spreadsheetData: [], spreadsheetMapping: {}, dateOrder: "MDY" };
@@ -64,13 +122,18 @@ import {
     return {
       cards: Array.isArray(parsed.cards) ? parsed.cards.map((card, index) => {
         const sortNo = Number(card.sortNo);
-        return { ...card, sortNo: Number.isInteger(sortNo) && sortNo >= 1 ? sortNo : index + 1 };
+        const paymentDay = ["15", "30"].includes(String(card.paymentDay)) ? String(card.paymentDay) : "";
+        return { ...card, sortNo: Number.isInteger(sortNo) && sortNo >= 1 ? sortNo : index + 1, paymentDay };
       }) : [],
       people: Array.isArray(parsed.people) ? parsed.people : [],
       transactions: Array.isArray(parsed.transactions) ? parsed.transactions : [],
       payments: Array.isArray(parsed.payments) ? parsed.payments : [],
       incomes: Array.isArray(parsed.incomes) ? parsed.incomes : [],
       monthlyStatements: Array.isArray(parsed.monthlyStatements) ? parsed.monthlyStatements : [],
+      expenses: Array.isArray(parsed.expenses) ? parsed.expenses : [],
+      expenseTypes: Array.isArray(parsed.expenseTypes) && parsed.expenseTypes.length
+        ? parsed.expenseTypes.map((expenseType) => ({ ...expenseType, name: String(expenseType.name || "").trim() }))
+        : defaultExpenseTypes(),
       currency: ["USD", "PHP", "EUR", "GBP", "CAD", "AUD", "INR", "SGD"].includes(parsed.currency) ? parsed.currency : "PHP"
     };
   }
@@ -183,6 +246,43 @@ import {
       .map((year) => `<option value="${year}" ${year === selected ? "selected" : ""}>${year}</option>`).join("");
   }
 
+  function peopleIncomeYearOptions() {
+    const years = new Set(Array.from({ length: 9 }, (_, index) => today.getFullYear() - 4 + index));
+    state.incomes.forEach((income) => {
+      const year = Number(String(income.month || "").slice(0, 4));
+      if (Number.isInteger(year) && year > 0) years.add(year);
+    });
+    years.add(peopleIncomeYear);
+    return [...years].sort((a, b) => a - b).map((year) => ({ value: year, label: String(year) }));
+  }
+
+  function peopleIncomePersonOptions() {
+    return [{ value: "", label: "All people" }, ...state.people
+      .slice()
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map((person) => ({ value: person.id, label: person.name }))];
+  }
+
+  function peopleIncomeMonthFilter() {
+    const monthNames = Array.from({ length: 12 }, (_, index) =>
+      new Intl.DateTimeFormat(undefined, { month: "long" }).format(new Date(today.getFullYear(), index, 1)));
+    const selectedNames = peopleIncomeMonths.map((month) => monthNames[month]);
+    const selectedLabel = selectedNames.length === 12 ? "All months" : selectedNames.join(", ");
+    const checkboxes = monthNames.map((name, index) =>
+      `<label class="month-filter-option" data-people-month-label="${escapeHtml(name.toLowerCase())}"><input type="checkbox" value="${index}" ${peopleIncomeMonths.includes(index) ? "checked" : ""}><span>${escapeHtml(name)}</span></label>`
+    ).join("");
+    return `<div class="searchable-filter-control"><span class="month-filter-label">Months</span><details class="month-filter-picker people-income-month-picker"><summary class="month-filter-trigger" title="${escapeHtml(selectedLabel)}" aria-label="Select months, current selection: ${escapeHtml(selectedLabel)}">${escapeHtml(selectedLabel)}</summary><div class="month-filter-menu"><label for="people-income-month-search">Search months</label><input id="people-income-month-search" type="search" placeholder="Type a month name" autocomplete="off"><div class="month-filter-actions"><button class="button small" type="button" data-people-month-action="select-visible">Select visible</button><button class="button small" type="button" data-people-month-action="clear">Clear</button></div><div class="month-filter-options" role="group" aria-label="Select months">${checkboxes}</div><button class="button primary month-filter-apply" type="button" data-people-month-action="apply">Apply</button></div></details></div>`;
+  }
+
+  function searchableFilterDropdown(id, label, selectedValue, options) {
+    const selectedLabel = options.find((option) => String(option.value) === String(selectedValue))?.label || options[0]?.label || "";
+    const optionRows = options.map((option) => {
+      const selected = String(option.value) === String(selectedValue);
+      return `<button type="button" class="searchable-filter-option" role="option" aria-selected="${selected}" data-searchable-filter-option="${id}" data-filter-value="${escapeHtml(option.value)}" data-filter-label="${escapeHtml(option.label.toLowerCase())}">${escapeHtml(option.label)}</button>`;
+    }).join("");
+    return `<div class="searchable-filter-control"><span class="month-filter-label">${escapeHtml(label)}</span><details class="month-filter-picker searchable-filter-picker" data-searchable-filter="${id}"><summary class="month-filter-trigger" title="${escapeHtml(selectedLabel)}" aria-label="Select ${escapeHtml(label)}, current selection: ${escapeHtml(selectedLabel)}">${escapeHtml(selectedLabel)}</summary><div class="month-filter-menu"><label for="${id}-search">Search ${escapeHtml(label.toLowerCase())}</label><input id="${id}-search" type="search" placeholder="Type to search" autocomplete="off"><div class="month-filter-options searchable-filter-options" role="listbox" aria-label="${escapeHtml(label)} options">${optionRows}</div></div></details></div>`;
+  }
+
   function cardById(cardId) {
     return state.cards.find((card) => card.id === cardId);
   }
@@ -221,6 +321,26 @@ import {
   function incomeForYear(year) {
     return state.incomes.filter((income) => String(income.month || "").slice(0, 4) === String(year))
       .reduce((sum, income) => sum + Number(income.amount || 0), 0);
+  }
+
+  function salaryCategoryLabel(category) {
+    return salaryCategoryLabels[category] || salaryCategoryLabels.regular;
+  }
+
+  function incomeEntryKey(income) {
+    return [income.personId, income.month, income.category || "regular", income.cutoff].join("\u001f");
+  }
+
+  function availableIncomeCutoff(personId, month, category, preferredCutoff, excludeId = "") {
+    const hasEntry = (cutoff) => state.incomes.some((income) =>
+      income.id !== excludeId
+      && income.personId === personId
+      && income.month === month
+      && (income.category || "regular") === category
+      && income.cutoff === cutoff);
+    if (!hasEntry(preferredCutoff)) return preferredCutoff;
+    const alternateCutoff = preferredCutoff === "15" ? "30" : "15";
+    return hasEntry(alternateCutoff) ? preferredCutoff : alternateCutoff;
   }
 
   function monthlyStatementForCard(cardId, month) {
@@ -497,11 +617,12 @@ import {
       if (activeUser?.uid !== user.uid) return;
       state = normalizeState(cloudResult.state);
       persistedState = JSON.parse(JSON.stringify(state));
+      persistedState.expenseTypes = Array.isArray(cloudResult.state.expenseTypes) ? cloudResult.state.expenseTypes : [];
       if (!cloudResult.hasData) {
         const legacyState = loadLocalState();
         const hasLegacyData = legacyState.cards.length || legacyState.people.length ||
           legacyState.transactions.length || legacyState.payments.length || legacyState.incomes.length ||
-          legacyState.monthlyStatements.length;
+          legacyState.monthlyStatements.length || legacyState.expenses.length;
         if (hasLegacyData && window.confirm("This browser has existing Ledgerly data, but this cloud account is empty. Migrate a copy of that data to this account? Your local browser copy will be kept.")) {
           state = normalizeState(legacyState);
           await saveCloudState(user.uid, state, blankFinanceState());
@@ -608,6 +729,7 @@ import {
   }
 
   function render() {
+    if (temporarilyHiddenPages.has(activePage) || !pageTitles[activePage]) activePage = "dashboard";
     document.getElementById("breadcrumb-current").textContent = pageTitles[activePage];
     document.getElementById("currency-select").value = state.currency;
     document.querySelectorAll(".nav-link").forEach((button) => button.classList.toggle("active", button.dataset.page === activePage));
@@ -619,6 +741,7 @@ import {
       : [];
     if (activePage === "dashboard") root.innerHTML = renderDashboard();
     if (activePage === "monthly") root.innerHTML = renderMonthlySheet();
+    if (activePage === "expenses") root.innerHTML = renderExpenses();
     if (activePage === "transactions") root.innerHTML = renderTransactions();
     if (activePage === "import") root.innerHTML = renderStatementImport();
     if (activePage === "payments") root.innerHTML = renderPayments();
@@ -639,9 +762,13 @@ import {
     scrollers.forEach((scroller) => {
       const currentMonth = scroller.querySelector(".current-month-column");
       if (!currentMonth) return;
-      const stickyWidth = scroller.querySelector(".direct-monthly-sheet")
-        ? 276
-        : scroller.querySelector(".income-sheet") ? 205 : 0;
+      const stickyCells = scroller.querySelector(".direct-monthly-sheet")
+        ? [".sheet-card-head", ".sheet-card-subhead"]
+        : scroller.querySelector(".income-sheet") ? [".sheet-card-cell"] : [];
+      const stickyWidth = stickyCells.reduce((width, selector) => {
+        const cell = scroller.querySelector(selector);
+        return width + (cell ? cell.getBoundingClientRect().width : 0);
+      }, 0);
       const monthLeft = currentMonth.getBoundingClientRect().left - scroller.getBoundingClientRect().left + scroller.scrollLeft;
       scroller.scrollLeft = Math.max(0, monthLeft - stickyWidth);
     });
@@ -664,15 +791,17 @@ import {
       <div class="metric-card"><div class="metric-top"><span class="metric-label">${periodMode === "year" ? "YEARLY INCOME" : "INCOME THIS MONTH"}</span><span class="metric-icon blue">♙</span></div><div class="metric-value">${money(recordedIncome)}</div><div class="metric-foot">Recorded 15th and 30th cutoff salaries</div></div>
     </div>`;
     const chart = renderChart();
+    const [utilizationYear, utilizationMonthNumber] = utilizationMonth.split("-").map(Number);
     const cardList = state.cards.length ? `<div class="card-list">${orderedCards().map((card) => {
-      const totals = cardTotals(card);
       const limit = Number(card.limit || 0);
-      const utilization = limit > 0 ? Math.max(totals.balance / limit * 100, 0) : 0;
+      const monthData = cardMonthData(card, utilizationYear, utilizationMonthNumber - 1);
+      const utilizationBalance = Math.max(monthData.balance, 0);
+      const utilization = limit > 0 ? utilizationBalance / limit * 100 : 0;
       const usedPercent = Math.min(utilization, 100);
       const usedPie = limit > 0
-        ? `<span class="credit-use-pie${utilization > 100 ? " over-limit" : ""}" role="img" aria-label="${escapeHtml(`${card.name}: ${money(totals.balance)} used of ${money(limit)} limit, ${utilization.toFixed(0)}% utilized${utilization > 100 ? ", over limit" : ""}`)}" title="${escapeHtml(`${money(totals.balance)} used of ${money(limit)} limit`)}" style="--used-angle:${(usedPercent * 3.6).toFixed(1)}deg"></span>`
+        ? `<span class="credit-use-pie${utilization > 100 ? " over-limit" : ""}" role="img" aria-label="${escapeHtml(`${card.name}: ${money(utilizationBalance)} used of ${money(limit)} limit in ${monthLabel(utilizationMonth)}, ${utilization.toFixed(0)}% utilized${utilization > 100 ? ", over limit" : ""}`)}" title="${escapeHtml(`${money(utilizationBalance)} used of ${money(limit)} limit in ${monthLabel(utilizationMonth)}`)}" style="--used-angle:${(usedPercent * 3.6).toFixed(1)}deg"></span>`
         : "";
-      return `<div class="card-row"><span class="mini-card"></span><div class="card-row-info"><div class="card-row-name">${escapeHtml(card.name)}</div><div class="card-row-number">${escapeHtml(card.bank)} ···· ${escapeHtml(card.last4 || "—")}</div></div>${usedPie}<div class="card-row-balance">${money(totals.balance)}<small>${limit ? `${utilization.toFixed(0)}% used · limit ${money(limit)}` : "limit not set"}</small></div></div>`;
+      return `<div class="card-row"><span class="mini-card"></span><div class="card-row-info"><div class="card-row-name">${escapeHtml(card.name)}</div><div class="card-row-number">${escapeHtml(card.bank)} ···· ${escapeHtml(card.last4 || "—")}</div></div>${usedPie}<div class="card-row-balance">${money(utilizationBalance)}<small>${limit ? `${utilization.toFixed(0)}% used · limit ${money(limit)}` : "limit not set"} · ${escapeHtml(monthLabel(utilizationMonth))}</small></div></div>`;
     }).join("")}<div class="credit-use-legend"><span><i class="credit-use-key used"></i>Used</span><span><i class="credit-use-key available"></i>Available</span></div></div>` : emptyState("No cards added yet", "Add a card to start tracking your balances.", `<button class="button small" data-action="add-card">＋ Add a card</button>`);
     const recent = [...state.transactions].sort((a, b) => (b.purchaseDate || "").localeCompare(a.purchaseDate || "")).slice(0, 5);
     const recentRows = recent.length ? recent.map((item) => transactionRow(item, false)).join("") : `<tr><td colspan="5" class="empty-cell">No transactions yet. Add a transaction to see it here.</td></tr>`;
@@ -680,9 +809,9 @@ import {
       <div class="period-controls" style="margin-bottom:14px"><select id="dashboard-period" aria-label="Report period"><option value="month" ${periodMode === "month" ? "selected" : ""}>Monthly report</option><option value="year" ${periodMode === "year" ? "selected" : ""}>Yearly report</option></select>${periodMode === "year" ? `<select id="dashboard-year" aria-label="Report year">${yearOptions(reportYear)}</select>` : `<select id="dashboard-month" aria-label="Report month">${monthOptions(periodMonth)}</select>`}<select id="report-basis" aria-label="Report date basis"><option value="purchaseDate" ${reportBasis === "purchaseDate" ? "selected" : ""}>By purchase date</option><option value="statementDate" ${reportBasis === "statementDate" ? "selected" : ""}>By statement date</option><option value="dueDate" ${reportBasis === "dueDate" ? "selected" : ""}>By due date</option></select></div>
       ${cards}
       <div class="overview-grid"><section class="panel"><div class="panel-header"><div><h2 class="panel-title">Monthly due vs payment</h2><div class="panel-caption">${periodMode === "year" ? `${reportYear} · months ranked high to low` : "Last 6 months · months ranked high to low"}</div></div><div class="chart-panel-controls"><div class="chart-filter-control"><label for="dashboard-chart-sort">Rank months by</label><select id="dashboard-chart-sort" aria-label="Rank months by amount due or payments"><option value="due" ${dashboardChartSortBy === "due" ? "selected" : ""}>Amount due</option><option value="paid" ${dashboardChartSortBy === "paid" ? "selected" : ""}>Payments</option></select></div><div class="chart-filter-control"><label for="dashboard-chart-card-filter">Credit card</label><select id="dashboard-chart-card-filter" aria-label="Filter monthly graph by credit card">${chartCardFilterOptions()}</select></div></div></div><div class="panel-body">${chart}</div></section>
-      <section class="panel"><div class="panel-header"><div><h2 class="panel-title">Credit limit vs actual use</h2><div class="panel-caption">Current outstanding balance compared with each card limit</div></div><button class="icon-button" data-page="cards">Manage →</button></div><div class="panel-body">${cardList}</div></section></div>
+      <section class="panel"><div class="panel-header"><div><h2 class="panel-title">Credit limit vs actual use</h2><div class="panel-caption">Outstanding balance compared with each card limit · ${escapeHtml(monthLabel(utilizationMonth))}</div></div><div class="period-controls"><label for="utilization-month">Month</label><select id="utilization-month" aria-label="Utilization month">${monthOptions(utilizationMonth)}</select><button class="icon-button" data-page="cards">Manage →</button></div></div><div class="panel-body">${cardList}</div></section></div>
       <section class="panel line-chart-panel"><div class="panel-header"><div><h2 class="panel-title">Payment vs due amount by month</h2><div class="panel-caption">${periodMode === "year" ? `${reportYear} · monthly trend` : "Last 6 months · hover or focus a point to see how much remains unpaid"}</div></div><div class="chart-filter-control"><label for="dashboard-line-chart-card-filter">Credit card</label><select id="dashboard-line-chart-card-filter" aria-label="Filter line graph by credit card">${lineChartCardFilterOptions()}</select></div></div><div class="panel-body">${renderDuePaymentLineChart()}</div></section>
-      <section class="panel table-panel"><div class="panel-header"><div><h2 class="panel-title">Recent transactions</h2><div class="panel-caption">Latest recorded card activity</div></div><button class="button small" data-page="transactions">View all →</button></div><div class="table-wrap"><table><thead><tr><th class="table-first">DESCRIPTION</th><th>CARD</th><th>PURCHASE DATE</th><th>DUE DATE</th><th>AMOUNT</th></tr></thead><tbody>${recentRows}</tbody></table></div></section>`;
+      <section class="panel table-panel"><div class="panel-header"><div><h2 class="panel-title">Recent transactions</h2><div class="panel-caption">Latest recorded card activity</div></div></div><div class="table-wrap"><table><thead><tr><th class="table-first">DESCRIPTION</th><th>CARD</th><th>PURCHASE DATE</th><th>DUE DATE</th><th>AMOUNT</th></tr></thead><tbody>${recentRows}</tbody></table></div></section>`;
   }
 
   function chartCardFilterOptions() {
@@ -784,16 +913,38 @@ import {
 
   function renderMonthlySheet() {
     const isViewMode = monthlySheetViewMode === "view";
+    const selectedTotalCell = (value) => monthlySheetShowSelectedTotal ? `<td class="sheet-annual-value">${value}</td>` : "";
+    const incomeSelectedTotalCell = (value) => monthlySheetShowSelectedTotal ? `<td class="sheet-number">${value}</td>` : "";
     const cards = orderedCards();
-    const displayedCards = displayedMonthlyCards();
-    const months = Array.from({ length: 12 }, (_, index) => ({
-      index,
-      label: new Intl.DateTimeFormat(undefined, { month: "long" }).format(new Date(reportYear, index, 1))
-    }));
-    const yearSelector = `<select id="monthly-sheet-year" aria-label="Monthly sheet year">${yearOptions(reportYear)}</select>`;
-    const cardFilter = `<select id="monthly-sheet-card-filter" aria-label="Filter monthly sheet by credit card"><option value="" ${monthlyCardFilterId ? "" : "selected"}>All credit cards</option>${cards.map((card) => `<option value="${escapeHtml(card.id)}" ${card.id === monthlyCardFilterId ? "selected" : ""}>${escapeHtml(card.name)}</option>`).join("")}</select>`;
-    const salaryAction = state.people.length ? `<button class="button" data-action="add-income">＋ Record salary</button>` : `<button class="button" data-action="add-person">＋ Add person</button>`;
-    const actions = isViewMode ? "" : `<button class="button" data-action="export-monthly-csv">↓ Export Excel CSV</button><button class="button" data-page="import">⇧ Import statement</button>${salaryAction}<button class="button primary" data-action="add-monthly-card">＋ Enter monthly total</button>`;
+    const displayedCards = displayedMonthlyCards().filter((card) =>
+      monthlySheetPayrollCutoff === "all" || !card.paymentDay || card.paymentDay === monthlySheetPayrollCutoff
+    );
+    const months = monthlySheetMonths.map((index) => {
+      return {
+        index,
+        label: new Intl.DateTimeFormat(undefined, { month: "long" }).format(new Date(reportYear, index, 1))
+      };
+    });
+    const yearSelector = searchableFilterDropdown("monthly-sheet-year", "Report year", reportYear,
+      Array.from({ length: 9 }, (_, index) => String(today.getFullYear() - 4 + index))
+        .map((year) => ({ value: year, label: year })));
+    const cardFilter = searchableFilterDropdown("monthly-sheet-card-filter", "Credit card", monthlyCardFilterId,
+      [{ value: "", label: "All credit cards" }, ...cards.map((card) => ({ value: card.id, label: card.name }))]);
+    const payrollCutoffFilter = searchableFilterDropdown("monthly-sheet-payroll-cutoff", "Payroll day", monthlySheetPayrollCutoff,
+      [{ value: "all", label: "All" }, { value: "15", label: "15th" }, { value: "30", label: "30th" }]);
+    const monthLabels = Array.from({ length: 12 }, (_, index) =>
+      new Intl.DateTimeFormat(undefined, { month: "long" }).format(new Date(reportYear, index, 1))
+    );
+    const selectedMonthLabel = monthlySheetMonths.length === 12
+      ? "All months"
+      : monthlySheetMonths.length > 1 && monthlySheetMonths.every((month, index) => index === 0 || month === monthlySheetMonths[index - 1] + 1)
+        ? `${monthLabels[monthlySheetMonths[0]]} – ${monthLabels[monthlySheetMonths[monthlySheetMonths.length - 1]]}`
+        : monthlySheetMonths.length === 1 ? monthLabels[monthlySheetMonths[0]] : `${monthlySheetMonths.length} months selected`;
+    const monthCheckboxes = monthLabels.map((label, index) =>
+      `<label class="month-filter-option" data-month-label="${escapeHtml(label.toLowerCase())}"><input type="checkbox" value="${index}" ${monthlySheetMonths.includes(index) ? "checked" : ""}><span>${label}</span></label>`
+    ).join("");
+    const monthFilter = `<div class="searchable-filter-control"><span class="month-filter-label">Months</span><details class="month-filter-picker months-picker"><summary class="month-filter-trigger" title="${escapeHtml(selectedMonthLabel)}" aria-label="Select months, current selection: ${escapeHtml(selectedMonthLabel)}">${escapeHtml(selectedMonthLabel)}</summary><div class="month-filter-menu"><label for="monthly-sheet-month-search">Search months</label><input id="monthly-sheet-month-search" type="search" placeholder="Type a month name" autocomplete="off"><div class="month-filter-actions"><button class="button small" type="button" data-month-filter-action="select-visible">Select visible</button><button class="button small" type="button" data-month-filter-action="clear">Clear</button></div><div class="month-filter-options" role="group" aria-label="Select months">${monthCheckboxes}</div><button class="button primary month-filter-apply" type="button" data-month-filter-action="apply">Apply</button></div></details></div>`;
+    const selectedTotalToggle = `<label class="sheet-total-toggle" for="monthly-sheet-show-selected-total"><input id="monthly-sheet-show-selected-total" type="checkbox" ${monthlySheetShowSelectedTotal ? "checked" : ""}>Show selected totals</label>`;
     const currentMonthClass = (month) => month.index === today.getMonth() ? " current-month-column" : "";
     const monthHeaders = months.map((month) => `<th class="${currentMonthClass(month)}">${month.label}</th>`).join("");
     const cardRows = displayedCards.map((card) => {
@@ -805,64 +956,88 @@ import {
         interest: monthData.reduce((sum, item) => sum + item.interest, 0),
         balance: monthData.reduce((sum, item) => sum + item.balance, 0)
       };
-      const cardInfo = `<strong>${escapeHtml(card.name)}</strong><span>${escapeHtml(card.bank)}${card.last4 ? ` ···· ${escapeHtml(card.last4)}` : ""}</span><small>${isViewMode ? "" : `Sort no. ${escapeHtml(card.sortNo)}<br>`}Limit ${card.limit ? money(card.limit) : "not set"}<br>Current balance ${money(cardBalance)}</small>`;
+      const cardInfo = `<strong>${escapeHtml(card.name)}</strong><span>${escapeHtml(card.bank)}${card.last4 ? ` ···· ${escapeHtml(card.last4)}` : ""}</span><small>${isViewMode ? "" : `Sort no. ${escapeHtml(card.sortNo)}<br>`}Payroll payment day: ${card.paymentDay ? `${escapeHtml(card.paymentDay)}th` : "Not set"}<br>Limit ${card.limit ? money(card.limit) : "not set"}<br>Current balance ${money(cardBalance)}</small>`;
       const statementRows = [
         `<tr class="sheet-data-row"><th class="sheet-card-name" rowspan="5">${cardInfo}</th><th class="sheet-row-label">Amount / total</th>${months.map((month) => {
           const data = cardMonthData(card, reportYear, month.index);
           return `<td class="sheet-month-start sheet-number${currentMonthClass(month)}">${isViewMode ? (data.dueAmount ? money(data.dueAmount) : "—") : `<input class="sheet-edit-input" type="number" min="0" step="0.01" aria-label="${escapeHtml(card.name)} ${month.label} amount due" data-month-edit="amountDue" data-card-id="${escapeHtml(card.id)}" data-month="${data.month}" value="${data.dueAmount || ""}" placeholder="0.00">`}</td>`;
-        }).join("")}<td class="sheet-annual-value">${money(sums.amountDue)}</td></tr>`,
+        }).join("")}${selectedTotalCell(money(sums.amountDue))}</tr>`,
         `<tr class="sheet-data-row"><th class="sheet-row-label">Payment (total)</th>${months.map((month) => {
           const data = cardMonthData(card, reportYear, month.index);
           return `<td class="sheet-month-start sheet-number${currentMonthClass(month)}">${isViewMode ? (data.paid ? money(data.paid) : "—") : `<input class="sheet-edit-input" type="number" min="0" step="0.01" aria-label="${escapeHtml(card.name)} ${month.label} total payment" data-month-edit="payment" data-card-id="${escapeHtml(card.id)}" data-month="${data.month}" value="${data.paid || ""}" placeholder="0.00">`}</td>`;
-        }).join("")}<td class="sheet-annual-value">${money(sums.payment)}</td></tr>`,
-        `<tr class="sheet-data-row sheet-balance-row"><th class="sheet-row-label">Balance</th>${monthData.map((data, index) => `<td class="sheet-month-start sheet-number${currentMonthClass(months[index])} ${data.balance > 0 ? "sheet-unpaid" : "sheet-paid"}">${money(data.balance)}</td>`).join("")}<td class="sheet-annual-value">${money(sums.balance)}</td></tr>`,
+        }).join("")}${selectedTotalCell(money(sums.payment))}</tr>`,
+        `<tr class="sheet-data-row sheet-balance-row"><th class="sheet-row-label">Balance</th>${monthData.map((data, index) => `<td class="sheet-month-start sheet-number${currentMonthClass(months[index])} ${data.balance > 0 ? "sheet-unpaid" : "sheet-paid"}">${money(data.balance)}</td>`).join("")}${selectedTotalCell(money(sums.balance))}</tr>`,
         `<tr class="sheet-data-row"><th class="sheet-row-label">Due date</th>${months.map((month) => {
           const data = cardMonthData(card, reportYear, month.index);
           const dueStatus = dueDateStatusClass(data.dueDate, data.paid > 0 || hasPaymentForDueDate(card.id, data.dueDate));
-          return `<td class="sheet-month-start${currentMonthClass(month)} ${dueStatus}">${isViewMode ? `<span class="sheet-view-date">${formatDate(data.dueDate)}</span>${dueDateInfoIcon(dueStatus)}` : `<div class="sheet-due-date-control"><input class="sheet-edit-input sheet-date-input" type="date" aria-label="${escapeHtml(card.name)} ${month.label} due date" data-month-edit="dueDate" data-card-id="${escapeHtml(card.id)}" data-month="${data.month}" value="${escapeHtml(data.dueDate)}">${dueDateInfoIcon(dueStatus)}</div>`}</td>`;
-        }).join("")}<td class="sheet-annual-value">—</td></tr>`,
+          return `<td class="sheet-month-start${currentMonthClass(month)}">${isViewMode ? `<span class="sheet-view-date ${dueStatus}">${formatDate(data.dueDate)}</span>${dueDateInfoIcon(dueStatus)}` : `<div class="sheet-due-date-control"><input class="sheet-edit-input sheet-date-input ${dueStatus}" type="date" aria-label="${escapeHtml(card.name)} ${month.label} due date" data-month-edit="dueDate" data-card-id="${escapeHtml(card.id)}" data-month="${data.month}" value="${escapeHtml(data.dueDate)}">${dueDateInfoIcon(dueStatus)}</div>`}</td>`;
+        }).join("")}${selectedTotalCell("—")}</tr>`,
         `<tr class="sheet-data-row sheet-card-end"><th class="sheet-row-label">Interest (reference)</th>${months.map((month) => {
           const data = cardMonthData(card, reportYear, month.index);
           return `<td class="sheet-month-start sheet-number${currentMonthClass(month)}">${isViewMode ? (data.interest ? money(data.interest) : "—") : `<input class="sheet-edit-input" type="number" min="0" step="0.01" aria-label="${escapeHtml(card.name)} ${month.label} interest reference" data-month-edit="interest" data-card-id="${escapeHtml(card.id)}" data-month="${data.month}" value="${data.interest || ""}" placeholder="0.00">`}</td>`;
-        }).join("")}<td class="sheet-annual-value">${money(sums.interest)}</td></tr>`
+        }).join("")}${selectedTotalCell(money(sums.interest))}</tr>`
       ];
       return statementRows.join("");
     }).join("");
-    const totalRow = (label, field, className) => `<tr class="sheet-total-row"><th class="sheet-row-label" colspan="2">${label}</th>${months.map((month) => {
+    const totalRow = (label, field, badgeClass) => `<tr class="sheet-total-row"><th class="sheet-row-label" colspan="2">${label}</th>${months.map((month) => {
       const total = displayedCards.reduce((sum, card) => sum + cardMonthData(card, reportYear, month.index)[field], 0);
-      return `<td class="sheet-number${currentMonthClass(month)} ${className || ""}">${money(total)}</td>`;
-    }).join("")}<td class="sheet-annual-value">${money(displayedCards.reduce((sum, card) => sum + Array.from({ length: 12 }, (_, index) => cardMonthData(card, reportYear, index)[field]).reduce((monthTotal, amount) => monthTotal + amount, 0), 0))}</td></tr>`;
-    const totalsLabel = monthlyCardFilterId ? escapeHtml(displayedCards[0].name.toUpperCase()) : "ALL CARDS";
-    const totalsRow = `${totalRow(`${totalsLabel} · AMOUNT DUE`, "dueAmount")}${totalRow(`${totalsLabel} · PAYMENTS`, "paid", "sheet-paid")}${totalRow(`${totalsLabel} · BALANCE`, "balance", "sheet-unpaid")}`;
-    const empty = !state.cards.length ? `<tr><td colspan="14" class="empty-cell">${isViewMode ? "No credit cards have been added." : "Add a credit card, then enter its monthly total directly in the sheet."}</td></tr>` : "";
-    const incomeColumns = months.map((month) => `<th class="sheet-month-start${currentMonthClass(month)}">15th cutoff</th><th class="${month.index === today.getMonth() ? "current-month-column" : ""}">30th cutoff</th><th class="${month.index === today.getMonth() ? "current-month-column" : ""}">Month total</th>`).join("");
+      return `<td class="sheet-number${currentMonthClass(month)}"><span class="sheet-total-badge ${badgeClass}">${money(total)}</span></td>`;
+    }).join("")}${monthlySheetShowSelectedTotal ? `<td class="sheet-annual-value"><span class="sheet-total-badge ${badgeClass}">${money(displayedCards.reduce((sum, card) => sum + months.reduce((monthTotal, month) => monthTotal + cardMonthData(card, reportYear, month.index)[field], 0), 0))}</span></td>` : ""}</tr>`;
+    const totalsLabel = monthlyCardFilterId && displayedCards.length
+      ? escapeHtml(displayedCards[0].name.toUpperCase())
+      : monthlySheetPayrollCutoff === "all" ? "ALL CARDS" : `${monthlySheetPayrollCutoff}TH PAYROLL`;
+    const totalsRow = `${totalRow(`${totalsLabel} · AMOUNT DUE`, "dueAmount", "sheet-total-amount-due")}${totalRow(`${totalsLabel} · PAYMENTS`, "paid", "sheet-total-payments")}${totalRow(`${totalsLabel} · BALANCE`, "balance", "sheet-total-balance")}`;
+    const empty = !displayedCards.length ? `<tr><td colspan="${months.length + 2 + Number(monthlySheetShowSelectedTotal)}" class="empty-cell">${state.cards.length ? "No cards match the selected credit card and payroll day filters." : isViewMode ? "No credit cards have been added." : "Add a credit card, then enter its monthly total directly in the sheet."}</td></tr>` : "";
+    const allCutoffsSelected = monthlySheetPayrollCutoff === "all";
+    const salaryColumnsPerMonth = allCutoffsSelected ? 3 : 1;
+    const incomeColumns = months.map((month) => allCutoffsSelected
+      ? `<th class="sheet-month-start${currentMonthClass(month)}">15th cutoff</th><th class="${currentMonthClass(month)}">30th cutoff</th><th class="${currentMonthClass(month)}">Month total</th>`
+      : `<th class="sheet-month-start${currentMonthClass(month)}">${monthlySheetPayrollCutoff}th cutoff</th>`
+    ).join("");
     const incomeTotals = months.map((month) => {
-      const firstCutoff = state.incomes.filter((income) => income.month === `${reportYear}-${String(month.index + 1).padStart(2, "0")}` && income.cutoff === "15")
+      const monthKey = `${reportYear}-${String(month.index + 1).padStart(2, "0")}`;
+      const monthIncome = state.incomes.filter((income) => income.month === monthKey);
+      if (allCutoffsSelected) {
+        const firstCutoff = monthIncome.filter((income) => income.cutoff === "15").reduce((sum, income) => sum + Number(income.amount || 0), 0);
+        const secondCutoff = monthIncome.filter((income) => income.cutoff === "30").reduce((sum, income) => sum + Number(income.amount || 0), 0);
+        return `<td class="sheet-month-start sheet-number${currentMonthClass(month)}">${money(firstCutoff)}</td><td class="sheet-number${currentMonthClass(month)}">${money(secondCutoff)}</td><td class="sheet-number${currentMonthClass(month)}">${money(firstCutoff + secondCutoff)}</td>`;
+      }
+      const cutoffTotal = monthIncome.filter((income) => income.cutoff === monthlySheetPayrollCutoff)
         .reduce((sum, income) => sum + Number(income.amount || 0), 0);
-      const secondCutoff = state.incomes.filter((income) => income.month === `${reportYear}-${String(month.index + 1).padStart(2, "0")}` && income.cutoff === "30")
-        .reduce((sum, income) => sum + Number(income.amount || 0), 0);
-      return `<td class="sheet-month-start sheet-number${currentMonthClass(month)}">${money(firstCutoff)}</td><td class="sheet-number${currentMonthClass(month)}">${money(secondCutoff)}</td><td class="sheet-number${currentMonthClass(month)}">${money(firstCutoff + secondCutoff)}</td>`;
+      return `<td class="sheet-month-start sheet-number${currentMonthClass(month)}">${money(cutoffTotal)}</td>`;
     }).join("");
     const incomePeople = state.people.map((person) => {
       const monthlyCells = months.map((month) => {
         const monthKey = `${reportYear}-${String(month.index + 1).padStart(2, "0")}`;
-        const first = incomeByPersonMonthCutoff(person.id, monthKey, "15");
-        const second = incomeByPersonMonthCutoff(person.id, monthKey, "30");
-        return `<td class="sheet-month-start sheet-number${currentMonthClass(month)}">${money(first)}</td><td class="sheet-number${currentMonthClass(month)}">${money(second)}</td><td class="sheet-number${currentMonthClass(month)}">${money(first + second)}</td>`;
+        if (allCutoffsSelected) {
+          const firstCutoff = incomeByPersonMonthCutoff(person.id, monthKey, "15");
+          const secondCutoff = incomeByPersonMonthCutoff(person.id, monthKey, "30");
+          return `<td class="sheet-month-start sheet-number${currentMonthClass(month)}">${money(firstCutoff)}</td><td class="sheet-number${currentMonthClass(month)}">${money(secondCutoff)}</td><td class="sheet-number${currentMonthClass(month)}">${money(firstCutoff + secondCutoff)}</td>`;
+        }
+        const cutoffIncome = incomeByPersonMonthCutoff(person.id, monthKey, monthlySheetPayrollCutoff);
+        return `<td class="sheet-month-start sheet-number${currentMonthClass(month)}">${money(cutoffIncome)}</td>`;
       }).join("");
-      const annualIncome = state.incomes.filter((income) => income.personId === person.id && String(income.month || "").slice(0, 4) === String(reportYear))
+      const rangeIncome = state.incomes.filter((income) => {
+        if (income.personId !== person.id || String(income.month || "").slice(0, 4) !== String(reportYear)) return false;
+        const monthIndex = Number(String(income.month).slice(5, 7)) - 1;
+        return (allCutoffsSelected || income.cutoff === monthlySheetPayrollCutoff) && monthlySheetMonths.includes(monthIndex);
+      })
         .reduce((sum, income) => sum + Number(income.amount || 0), 0);
-      return `<tr><td class="sheet-card-cell"><strong>${escapeHtml(person.name)}</strong><span>${escapeHtml(person.note || "Salary income")}</span><small>Income recorded for ${reportYear}</small></td>${monthlyCells}<td class="sheet-number">${money(annualIncome)}</td></tr>`;
+      return `<tr><td class="sheet-card-cell"><strong>${escapeHtml(person.name)}</strong><span>${escapeHtml(person.note || "Salary income")}</span><small>Income recorded for ${reportYear}</small></td>${monthlyCells}${incomeSelectedTotalCell(money(rangeIncome))}</tr>`;
     }).join("");
-    const incomeAnnualTotal = incomeForYear(reportYear);
-    const incomeTotalRow = `<tr class="sheet-total-row"><th class="sheet-card-cell">ALL INCOME TOTAL</th>${incomeTotals}<td class="sheet-number">${money(incomeAnnualTotal)}</td></tr>`;
-    const incomeEmpty = !state.people.length ? `<tr><td colspan="38" class="empty-cell">Add a person and record their 15th and 30th cutoff salary amounts.</td></tr>` : "";
-    return `${pageHeading("Monthly credit card sheet", isViewMode ? `Read-only card details by month.` : `A Jan–Dec spreadsheet view of each card’s due date, bill amount, payments and estimated amount still due.`, actions)}
-      <div class="sheet-toolbar"><div class="period-controls"><label for="monthly-sheet-year">Report year</label>${yearSelector}<label for="monthly-sheet-card-filter">Credit card</label>${cardFilter}<button class="button small sheet-view-toggle" id="monthly-sheet-view-toggle" type="button" aria-pressed="${isViewMode}">${isViewMode ? "Edit mode" : "View mode"}</button></div><span class="sheet-tip">Opens at ${new Intl.DateTimeFormat(undefined, { month: "long" }).format(today)} · scroll sideways to view other months. Frozen card details stay in view.</span></div>
-      <section class="panel sheet-panel"><div class="sheet-scroll"><table class="monthly-sheet direct-monthly-sheet"><thead><tr class="month-groups"><th class="sheet-card-head">CREDIT CARD /</th><th class="sheet-card-subhead">MONTHLY DETAIL</th>${monthHeaders}<th>YEAR TOTAL</th></tr></thead><tbody>${cardRows || empty}${cardRows ? totalsRow : ""}</tbody></table></div></section>
+    const incomeAnnualTotal = months.reduce((total, month) => {
+      const monthKey = `${reportYear}-${String(month.index + 1).padStart(2, "0")}`;
+      return total + state.incomes.filter((income) => income.month === monthKey && (allCutoffsSelected || income.cutoff === monthlySheetPayrollCutoff))
+        .reduce((sum, income) => sum + Number(income.amount || 0), 0);
+    }, 0);
+    const incomeTotalRow = `<tr class="sheet-total-row"><th class="sheet-card-cell">ALL INCOME TOTAL</th>${incomeTotals}${incomeSelectedTotalCell(money(incomeAnnualTotal))}</tr>`;
+    const incomeEmpty = !state.people.length ? `<tr><td colspan="${months.length * salaryColumnsPerMonth + 1 + Number(monthlySheetShowSelectedTotal)}" class="empty-cell">Add a person and record their 15th and 30th cutoff salary amounts.</td></tr>` : "";
+    return `${pageHeading("Monthly credit card sheet", isViewMode ? `Read-only card details for selected months.` : `A spreadsheet view for selected months: due date, bill amount, payments and estimated amount still due.`)}
+      <div class="sheet-toolbar"><div class="period-controls">${yearSelector}${cardFilter}${payrollCutoffFilter}${monthFilter}${selectedTotalToggle}<button class="button small sheet-view-toggle" id="monthly-sheet-view-toggle" type="button" aria-pressed="${isViewMode}">${isViewMode ? "Edit mode" : "View mode"}</button></div><span class="sheet-tip">Opens at ${new Intl.DateTimeFormat(undefined, { month: "long" }).format(today)} · scroll sideways to view other months. Frozen card details stay in view.</span></div>
+      <section class="panel sheet-panel"><div class="sheet-scroll"><table class="monthly-sheet direct-monthly-sheet"><thead><tr class="month-groups"><th class="sheet-card-head">CREDIT CARD /</th><th class="sheet-card-subhead">MONTHLY DETAIL</th>${monthHeaders}${monthlySheetShowSelectedTotal ? "<th>SELECTED TOTAL</th>" : ""}</tr></thead><tbody>${cardRows || empty}${cardRows ? totalsRow : ""}</tbody></table></div></section>
       ${isViewMode ? "" : `<div class="report-note"><strong>Fast monthly entry:</strong> type the month's total card amount, total payment, due date, and optional interest reference directly into the cells. You do not need a separate transaction for every date. Payment is one monthly total per card; it is not split by person. Balance is calculated as monthly amount − payment; interest is displayed for reference only. Existing dated transactions and payments are used as the starting totals until you edit that month here.</div>
-      <div class="sheet-section-heading"><div><h2>Salary by cutoff</h2><p>Enter each month's actual salary separately. 15th covers the first cutoff; 30th covers the second cutoff (including the last day of shorter months).</p></div><button class="button primary" data-action="${state.people.length ? "add-income" : "add-person"}">＋ ${state.people.length ? "Record salary" : "Add person"}</button></div>
-      <section class="panel sheet-panel"><div class="sheet-scroll"><table class="monthly-sheet income-sheet"><thead><tr class="month-groups"><th class="sheet-card-head" rowspan="2">PERSON</th>${months.map((month) => `<th class="${month.index === today.getMonth() ? "current-month-column" : ""}" colspan="3">${month.label}</th>`).join("")}<th rowspan="2">YEAR TOTAL</th></tr><tr class="month-columns">${incomeColumns}</tr></thead><tbody>${incomePeople || incomeEmpty}${incomePeople ? incomeTotalRow : ""}</tbody></table></div></section>`}`;
+      <div class="sheet-section-heading"><div><h2>Salary by cutoff</h2><p>Enter each month's actual salary separately. 15th covers the first cutoff; 30th covers the second cutoff (including the last day of shorter months).</p></div></div>
+      <section class="panel sheet-panel"><div class="sheet-scroll"><table class="monthly-sheet income-sheet"><thead><tr class="month-groups"><th class="sheet-card-head" rowspan="2">PERSON</th>${months.map((month) => `<th class="${month.index === today.getMonth() ? "current-month-column" : ""}" colspan="${salaryColumnsPerMonth}">${month.label}</th>`).join("")}${monthlySheetShowSelectedTotal ? '<th rowspan="2">SELECTED TOTAL</th>' : ""}</tr><tr class="month-columns">${incomeColumns}</tr></thead><tbody>${incomePeople || incomeEmpty}${incomePeople ? incomeTotalRow : ""}</tbody></table></div></section>`}`;
   }
 
   function csvField(value) {
@@ -872,41 +1047,51 @@ import {
   }
 
   function exportMonthlyCsv() {
-    const rows = [["Credit card", "Bank", "Last 4 digits", "Credit limit", "Current calculated balance"]];
-    for (let index = 0; index < 12; index += 1) {
+    const allCutoffsSelected = monthlySheetPayrollCutoff === "all";
+    const rows = [["Credit card", "Bank", "Last 4 digits", "Credit limit", "Payroll payment day", "Current calculated balance"]];
+    monthlySheetMonths.forEach((index) => {
       const label = new Intl.DateTimeFormat(undefined, { month: "long" }).format(new Date(reportYear, index, 1));
       rows[0].push(`${label} amount / total`, `${label} payment total`, `${label} balance`, `${label} due date`, `${label} interest reference`);
-    }
-    rows[0].push("Year total amount", "Year total payments", "Year total interest reference", "Year total balance");
-    displayedMonthlyCards().forEach((card) => {
-      const row = [card.name, card.bank, card.last4 || "", Number(card.limit || 0), cardTotals(card).balance];
-      for (let index = 0; index < 12; index += 1) {
+    });
+    rows[0].push("Selected months total amount", "Selected months total payments", "Selected months total interest reference", "Selected months total balance");
+    displayedMonthlyCards().filter((card) => allCutoffsSelected || !card.paymentDay || card.paymentDay === monthlySheetPayrollCutoff).forEach((card) => {
+      const row = [card.name, card.bank, card.last4 || "", Number(card.limit || 0), card.paymentDay ? `${card.paymentDay}th` : "", cardTotals(card).balance];
+      monthlySheetMonths.forEach((index) => {
         const data = cardMonthData(card, reportYear, index);
         row.push(data.dueAmount, data.paid, data.balance, data.dueDate, data.interest);
-      }
-      const annual = Array.from({ length: 12 }, (_, index) => cardMonthData(card, reportYear, index));
-      row.push(annual.reduce((sum, item) => sum + item.dueAmount, 0), annual.reduce((sum, item) => sum + item.paid, 0),
-        annual.reduce((sum, item) => sum + item.interest, 0), annual.reduce((sum, item) => sum + item.balance, 0));
+      });
+      const range = monthlySheetMonths.map((index) => cardMonthData(card, reportYear, index));
+      row.push(range.reduce((sum, item) => sum + item.dueAmount, 0), range.reduce((sum, item) => sum + item.paid, 0),
+        range.reduce((sum, item) => sum + item.interest, 0), range.reduce((sum, item) => sum + item.balance, 0));
       rows.push(row);
     });
     rows.push([]);
-    const incomeHeader = ["SALARY BY CUTOFF"];
-    incomeHeader.push("Person");
-    for (let index = 0; index < 12; index += 1) {
+    rows.push(["SALARY BY CUTOFF"]);
+    const incomeHeader = ["Person"];
+    monthlySheetMonths.forEach((index) => {
       const label = new Intl.DateTimeFormat(undefined, { month: "long" }).format(new Date(reportYear, index, 1));
-      incomeHeader.push(`${label} 15th cutoff`, `${label} 30th cutoff`, `${label} total`);
-    }
-    incomeHeader.push("Year total");
+      if (allCutoffsSelected) incomeHeader.push(`${label} 15th cutoff`, `${label} 30th cutoff`, `${label} total`);
+      else incomeHeader.push(`${label} ${monthlySheetPayrollCutoff}th cutoff`);
+    });
+    incomeHeader.push("Selected months total");
     rows.push(incomeHeader);
     state.people.forEach((person) => {
       const row = [person.name];
-      for (let index = 0; index < 12; index += 1) {
+      monthlySheetMonths.forEach((index) => {
         const month = `${reportYear}-${String(index + 1).padStart(2, "0")}`;
-        const first = incomeByPersonMonthCutoff(person.id, month, "15");
-        const second = incomeByPersonMonthCutoff(person.id, month, "30");
-        row.push(first, second, first + second);
-      }
-      row.push(state.incomes.filter((income) => income.personId === person.id && String(income.month || "").slice(0, 4) === String(reportYear))
+        if (allCutoffsSelected) {
+          const first = incomeByPersonMonthCutoff(person.id, month, "15");
+          const second = incomeByPersonMonthCutoff(person.id, month, "30");
+          row.push(first, second, first + second);
+        } else {
+          row.push(incomeByPersonMonthCutoff(person.id, month, monthlySheetPayrollCutoff));
+        }
+      });
+      row.push(state.incomes.filter((income) => {
+        if (income.personId !== person.id || (!allCutoffsSelected && income.cutoff !== monthlySheetPayrollCutoff) || String(income.month || "").slice(0, 4) !== String(reportYear)) return false;
+        const monthIndex = Number(String(income.month).slice(5, 7)) - 1;
+        return monthlySheetMonths.includes(monthIndex);
+      })
         .reduce((sum, income) => sum + Number(income.amount || 0), 0));
       rows.push(row);
     });
@@ -927,7 +1112,7 @@ import {
   }
 
   function renderTransactions() {
-    const actions = `<button class="button" data-page="import">⇧ Import statement</button><button class="button primary" data-action="add-transaction">＋ Add transaction</button>`;
+    const actions = `<button class="button primary" data-action="add-transaction">＋ Add transaction</button>`;
     const basisLabel = { purchaseDate: "Sale date", postDate: "Post date", statementDate: "Statement date", dueDate: "Due date" }[reportBasis];
     const filtered = state.transactions.filter((item) => {
       const dateMatches = String(item[reportBasis] || "").slice(0, 7) === periodMonth;
@@ -967,7 +1152,7 @@ import {
       ${columnSelect("postDate", "Post / statement date", false)}
       ${columnSelect("dueDate", "Due date", false)}
     </div><div class="spreadsheet-actions"><span>Choose the matching columns, then verify the preview below. Refunds should remain negative.</span><button class="button primary" data-action="build-spreadsheet-preview">Preview rows</button></div>` : "";
-    return `${pageHeading("Import card transactions", "Excel or CSV gives more reliable results than statement-image OCR. Upload a spreadsheet, map its columns and review the rows before saving.", `<button class="button" data-page="transactions">← Transactions</button>`)}
+    return `${pageHeading("Import card transactions", "Excel or CSV gives more reliable results than statement-image OCR. Upload a spreadsheet, map its columns and review the rows before saving.")}
       <section class="panel importer-panel"><div class="panel-header"><div><h2 class="panel-title">1. Choose card and date options</h2><div class="panel-caption">Files are processed locally in this browser; they are not uploaded.</div></div></div>
       <div class="import-controls">
         <label class="form-field"><span>Credit card *</span><select id="import-card" required ${importState.busy ? "disabled" : ""}>${cardOptions}</select></label>
@@ -1073,6 +1258,364 @@ import {
     const cleaned = text.replace(/[(),\s$₱€£]/g, "").replace(/,/g, "").replace(/[^\d.+-]/g, "");
     const amount = Number(cleaned);
     return Number.isFinite(amount) ? (negative ? -Math.abs(amount) : amount) : NaN;
+  }
+
+  function salaryMonthFromCell(value, xlsx) {
+    const text = String(value == null ? "" : value).trim();
+    if (/^\d{4}-(?:0[1-9]|1[0-2])$/.test(text)) return text;
+    const date = spreadsheetDate(value, xlsx, "MDY");
+    return isValidIsoDate(date) ? date.slice(0, 7) : "";
+  }
+
+  function salaryMonthFromParts(monthValue, yearValue) {
+    const monthText = String(monthValue == null ? "" : monthValue).trim().toLowerCase();
+    const yearText = String(yearValue == null ? "" : yearValue).trim();
+    const monthNames = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
+    const monthIndex = /^\d{1,2}$/.test(monthText)
+      ? Number(monthText) - 1
+      : monthNames.findIndex((name) => name === monthText || name.slice(0, 3) === monthText);
+    const year = Number(yearText);
+    if (!Number.isInteger(monthIndex) || monthIndex < 0 || monthIndex > 11
+      || !/^\d{4}$/.test(yearText) || year < 1) return "";
+    return `${year}-${String(monthIndex + 1).padStart(2, "0")}`;
+  }
+
+  function salaryCutoffFromCell(value) {
+    const text = String(value == null ? "" : value).trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+    if (text.startsWith("15")) return "15";
+    if (text.startsWith("30")) return "30";
+    return "";
+  }
+
+  function salaryCategoryFromCell(value) {
+    const text = String(value == null ? "" : value).trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+    if (!text || ["regular", "regularsalary", "salary"].includes(text)) return "regular";
+    if (text === "bonus") return "bonus";
+    if (text === "adjustment") return "adjustment";
+    if (["13thmonth", "thirteenthmonth"].includes(text)) return "13th-month";
+    if (text === "other") return "other";
+    return "";
+  }
+
+  function isValidIsoDate(value) {
+    const match = String(value || "").match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!match) return false;
+    const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+    return date.getFullYear() === Number(match[1])
+      && date.getMonth() === Number(match[2]) - 1
+      && date.getDate() === Number(match[3]);
+  }
+
+  async function downloadSalaryTemplate() {
+    try {
+      const JSZIP_CDN = "https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js";
+      const JSZip = await loadScript(JSZIP_CDN, "JSZip");
+      const monthNames = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+      const monthValues = monthNames;
+      const yearValues = [];
+      for (let offset = -24; offset <= 12; offset += 1) {
+        const date = new Date(today.getFullYear(), today.getMonth() + offset, 1);
+        if (!yearValues.includes(date.getFullYear())) yearValues.push(date.getFullYear());
+      }
+      const receivedDateValues = [];
+      for (const year of yearValues) {
+        for (let monthNumber = 1; monthNumber <= 12; monthNumber += 1) {
+          const month = `${year}-${String(monthNumber).padStart(2, "0")}`;
+          const endDay = new Date(year, monthNumber, 0).getDate();
+          receivedDateValues.push(`${month}-15`, `${month}-${String(endDay).padStart(2, "0")}`);
+        }
+      }
+      const personNames = [...new Set(state.people.map((person) => String(person.name || "").trim()).filter(Boolean))]
+        .sort((a, b) => a.localeCompare(b));
+      if (!personNames.length) personNames.push("");
+
+      const instructionRows = [
+        ["Field", "Instructions"],
+        ["Person", "Required. Enter the person's name exactly as shown in People & income."],
+        ["Month", "Required. Select the salary month from the dropdown."],
+        ["Year", "Required. Select the salary year from the dropdown."],
+        ["Pay Cutoff", "Required. Select 15 or 30 from the dropdown."],
+        ["Amount", "Required. Enter a number greater than or equal to zero."],
+        ["Received Date", "Defaults automatically: 15th for cutoff 15; the month's last day for cutoff 30. You can type or select a date to override it."],
+        ["Category", "Select Regular salary, Bonus, Adjustment, 13th month, or Other from the dropdown."],
+        ["Remarks", "Optional details, up to 500 characters."],
+        ["Duplicate rule", "Each person can have one entry per month, category, and cutoff. Use the other cutoff for another entry in that category."]
+      ];
+      const escapeXml = (value) => String(value == null ? "" : value)
+        .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;").replace(/'/g, "&apos;");
+      const inlineCell = (reference, value) =>
+        `<c r="${reference}" t="inlineStr"><is><t xml:space="preserve">${escapeXml(value)}</t></is></c>`;
+      const rowXml = (rowNumber, cells) => `<row r="${rowNumber}">${cells.join("")}</row>`;
+      const entriesHeader = [
+        "Person", "Month", "Year", "Pay Cutoff", "Amount", "Received Date", "Category", "Remarks"
+      ];
+      const entryRows = [
+        rowXml(1, entriesHeader.map((value, index) => inlineCell(`${"ABCDEFGH"[index]}1`, value)))
+      ];
+      for (let row = 2; row <= 201; row += 1) {
+        const formula = `IF(OR(B${row}="",C${row}="",D${row}=""),"",IF(D${row}=15,DATE(C${row},MATCH(B${row},MonthList,0),15),EOMONTH(DATE(C${row},MATCH(B${row},MonthList,0),1),0)))`;
+        entryRows.push(rowXml(row, [`<c r="F${row}" s="1" t="str"><f>${formula}</f><v></v></c>`]));
+      }
+
+      const listRows = [["Person", "Month", "Year", "Received Date"]];
+      const listLength = Math.max(personNames.length, monthValues.length, yearValues.length, receivedDateValues.length);
+      for (let index = 0; index < listLength; index += 1) {
+        listRows.push([
+          personNames[index] == null ? "" : personNames[index],
+          monthValues[index] == null ? "" : monthValues[index],
+          yearValues[index] == null ? "" : yearValues[index],
+          receivedDateValues[index] == null ? "" : receivedDateValues[index]
+        ]);
+      }
+      const listXmlRows = listRows.map((values, rowIndex) => rowXml(
+        rowIndex + 1,
+        values.map((value, columnIndex) => inlineCell(`${"ABCD"[columnIndex]}${rowIndex + 1}`, value))
+      ));
+      const instructionXmlRows = instructionRows.map((values, rowIndex) => rowXml(
+        rowIndex + 1,
+        values.map((value, columnIndex) => inlineCell(`${"AB"[columnIndex]}${rowIndex + 1}`, value))
+      ));
+      const validationXml = [
+        `<dataValidation type="list" allowBlank="1" showErrorMessage="1" sqref="A2:A201"><formula1>PersonList</formula1></dataValidation>`,
+        `<dataValidation type="list" allowBlank="1" showErrorMessage="1" sqref="B2:B201"><formula1>MonthList</formula1></dataValidation>`,
+        `<dataValidation type="list" allowBlank="1" showErrorMessage="1" sqref="C2:C201"><formula1>YearList</formula1></dataValidation>`,
+        `<dataValidation type="list" allowBlank="1" showErrorMessage="1" sqref="D2:D201"><formula1>&quot;15,30&quot;</formula1></dataValidation>`,
+        `<dataValidation type="list" allowBlank="1" showErrorMessage="1" sqref="F2:F201"><formula1>ReceivedDateList</formula1></dataValidation>`,
+        `<dataValidation type="list" allowBlank="1" showErrorMessage="1" sqref="G2:G201"><formula1>&quot;Regular salary,Bonus,Adjustment,13th month,Other&quot;</formula1></dataValidation>`
+      ].join("");
+      const worksheetXml = (dimension, rows, columns, options = {}) =>
+        `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+        `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">` +
+        `<dimension ref="${dimension}"/><sheetViews><sheetView workbookViewId="0"/></sheetViews>` +
+        `<sheetFormatPr defaultRowHeight="15"/><cols>${columns}</cols><sheetData>${rows.join("")}</sheetData>` +
+        `${options.autoFilter ? `<autoFilter ref="${options.autoFilter}"/>` : ""}` +
+        `${options.validations ? `<dataValidations count="6">${validationXml}</dataValidations>` : ""}` +
+        `<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/>` +
+        `</worksheet>`;
+      const columnWidths = (widths) => widths.map(([index, width]) =>
+        `<col min="${index}" max="${index}" width="${width}" customWidth="1"/>`
+      ).join("");
+      const zip = new JSZip();
+      zip.file("[Content_Types].xml",
+        `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+        `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">` +
+        `<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>` +
+        `<Default Extension="xml" ContentType="application/xml"/>` +
+        `<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>` +
+        `<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>` +
+        `<Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>` +
+        `<Override PartName="/xl/worksheets/sheet3.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>` +
+        `<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>` +
+        `</Types>`);
+      zip.file("_rels/.rels",
+        `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+        `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+        `<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>` +
+        `</Relationships>`);
+      zip.file("xl/workbook.xml",
+        `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+        `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">` +
+        `<bookViews><workbookView/></bookViews><sheets>` +
+        `<sheet name="Salary Entries" sheetId="1" r:id="rId1"/>` +
+        `<sheet name="Instructions" sheetId="2" r:id="rId2"/>` +
+        `<sheet name="Lists" sheetId="3" state="hidden" r:id="rId3"/>` +
+        `</sheets><definedNames>` +
+        `<definedName name="PersonList">Lists!$A$2:$A$${personNames.length + 1}</definedName>` +
+        `<definedName name="MonthList">Lists!$B$2:$B$${monthValues.length + 1}</definedName>` +
+        `<definedName name="YearList">Lists!$C$2:$C$${yearValues.length + 1}</definedName>` +
+        `<definedName name="ReceivedDateList">Lists!$D$2:$D$${receivedDateValues.length + 1}</definedName>` +
+        `</definedNames><calcPr calcId="191029" fullCalcOnLoad="1" forceFullCalc="1"/></workbook>`);
+      zip.file("xl/_rels/workbook.xml.rels",
+        `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+        `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+        `<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>` +
+        `<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>` +
+        `<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet3.xml"/>` +
+        `<Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>` +
+        `</Relationships>`);
+      zip.file("xl/styles.xml",
+        `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+        `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">` +
+        `<numFmts count="1"><numFmt numFmtId="164" formatCode="yyyy-mm-dd"/></numFmts>` +
+        `<fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts>` +
+        `<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>` +
+        `<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>` +
+        `<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>` +
+        `<cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>` +
+        `<xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs>` +
+        `<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>` +
+        `</styleSheet>`);
+      zip.file("xl/worksheets/sheet1.xml", worksheetXml(
+        "A1:H201",
+        entryRows,
+        columnWidths([[1, 24], [2, 16], [3, 10], [4, 14], [5, 14], [6, 17], [7, 18], [8, 42]]),
+        { autoFilter: "A1:G1", validations: true }
+      ));
+      zip.file("xl/worksheets/sheet2.xml", worksheetXml(
+        `A1:B${instructionRows.length}`,
+        instructionXmlRows,
+        columnWidths([[1, 20], [2, 100]])
+      ));
+      zip.file("xl/worksheets/sheet3.xml", worksheetXml(
+        `A1:D${listRows.length}`,
+        listXmlRows,
+        columnWidths([[1, 24], [2, 17], [3, 10], [4, 17]])
+      ));
+
+      const file = await zip.generateAsync({
+        type: "uint8array",
+        mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+      });
+      const blob = new Blob([file], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "salary-entries-template.xlsx";
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      toast("Salary Excel template downloaded.");
+    } catch (error) {
+      console.error("Could not create the salary Excel template.", error);
+      toast(error instanceof Error ? error.message : "Could not create the salary Excel template.", true);
+    }
+  }
+
+  async function processSalaryUpload(file) {
+    if (!file) return;
+    salaryImportState = { fileName: file.name, rows: [], error: "", busy: true };
+    render();
+    try {
+      if (!/\.(xlsx|xls)$/i.test(file.name)) throw new Error("Choose an Excel workbook (.xlsx or .xls).");
+      if (file.size > 20 * 1024 * 1024) throw new Error("Please choose a file smaller than 20 MB.");
+      const xlsx = await loadScript(XLSX_CDN, "XLSX");
+      const workbook = xlsx.read(await file.arrayBuffer(), { type: "array", cellDates: true, raw: true });
+      const sheetName = workbook.SheetNames[0];
+      if (!sheetName) throw new Error("The workbook has no worksheets.");
+      const values = xlsx.utils.sheet_to_json(workbook.Sheets[sheetName], { header: 1, raw: true, defval: "" });
+      if (!values.length) throw new Error("The first worksheet is empty.");
+      const headers = values[0].map((value) => String(value == null ? "" : value).trim().toLowerCase().replace(/[^a-z0-9]/g, ""));
+      const findColumn = (...names) => headers.findIndex((header) => names.includes(header));
+      const columns = {
+        person: findColumn("person", "personname"),
+        month: findColumn("salarymonth", "month"),
+        year: findColumn("year", "salaryyear"),
+        cutoff: findColumn("paycutoff", "cutoff"),
+        amount: findColumn("amount", "salaryamount"),
+        payDate: findColumn("receiveddate", "paydate"),
+        category: findColumn("category", "salarycategory"),
+        remarks: findColumn("remarks", "details", "otherdetails")
+      };
+      const usesSeparateMonthYear = headers.includes("month") && !headers.includes("salarymonth");
+      const requiredColumns = ["person", "month", ...(usesSeparateMonthYear ? ["year"] : []), "cutoff", "amount"];
+      const missingColumns = requiredColumns.filter((column) => columns[column] < 0);
+      if (missingColumns.length) {
+        throw new Error(`Missing required columns: ${missingColumns.map((column) => ({
+          person: "Person", month: usesSeparateMonthYear ? "Month" : "Salary Month", year: "Year",
+          cutoff: "Pay Cutoff", amount: "Amount"
+        })[column]).join(", ")}.`);
+      }
+      const dataRows = values.slice(1).map((cells, index) => ({ cells, rowNumber: index + 2 }))
+        .filter(({ cells }) => cells.some((value) => String(value == null ? "" : value).trim() !== ""));
+      if (!dataRows.length) throw new Error("No salary data rows were found in the first worksheet.");
+      const existingKeys = new Set(state.incomes.map(incomeEntryKey));
+      const stagedKeys = new Set();
+      const getCell = (cells, column) => column < 0 ? "" : cells[column];
+      const rows = dataRows.map(({ cells, rowNumber }) => {
+        const personName = String(getCell(cells, columns.person) || "").trim();
+        const monthRaw = getCell(cells, columns.month);
+        const yearRaw = getCell(cells, columns.year);
+        const cutoffRaw = getCell(cells, columns.cutoff);
+        const amountRaw = getCell(cells, columns.amount);
+        const payDateRaw = getCell(cells, columns.payDate);
+        const categoryRaw = getCell(cells, columns.category);
+        const remarks = String(getCell(cells, columns.remarks) || "").trim();
+        const month = usesSeparateMonthYear
+          ? salaryMonthFromParts(monthRaw, yearRaw)
+          : salaryMonthFromCell(monthRaw, xlsx);
+        const cutoff = salaryCutoffFromCell(cutoffRaw);
+        const category = salaryCategoryFromCell(categoryRaw);
+        const amount = spreadsheetAmount(amountRaw);
+        const hasPayDate = String(payDateRaw == null ? "" : payDateRaw).trim() !== "";
+        const personMatches = state.people.filter((person) => person.name.trim().toLowerCase() === personName.toLowerCase());
+        const person = personMatches.length === 1 ? personMatches[0] : null;
+        const payDate = hasPayDate
+          ? spreadsheetDate(payDateRaw, xlsx, "MDY")
+          : month && cutoff ? cutoffDate(month, cutoff) : "";
+        const errors = [];
+        if (!personName) errors.push("Person is required");
+        else if (!personMatches.length) errors.push("Person name not found");
+        else if (personMatches.length > 1) errors.push("Person name is ambiguous");
+        if (!month) errors.push(usesSeparateMonthYear
+          ? "Month and Year are required and must be valid"
+          : "Salary Month must be YYYY-MM or an Excel date");
+        if (!cutoff) errors.push("Pay Cutoff must be 15 or 30");
+        if (!String(amountRaw == null ? "" : amountRaw).trim() || !Number.isFinite(amount) || amount < 0) {
+          errors.push("Amount must be a number greater than or equal to zero");
+        }
+        if (!category) errors.push("Category is not recognized");
+        if (hasPayDate && !isValidIsoDate(payDate)) errors.push("Received Date is invalid");
+        if (remarks.length > 500) errors.push("Remarks may not exceed 500 characters");
+        const entry = { personName, personId: person?.id || "", month, monthRaw, cutoff, cutoffRaw, amount, amountRaw, payDate, payDateRaw, category, categoryRaw, remarks, errors, rowNumber };
+        if (entry.personId && entry.month && entry.cutoff && entry.category) {
+          const key = incomeEntryKey(entry);
+          if (existingKeys.has(key) || stagedKeys.has(key)) {
+            errors.push("Duplicate person, month, category, and cutoff");
+          }
+          stagedKeys.add(key);
+        }
+        return entry;
+      });
+      salaryImportState = { fileName: file.name, rows, error: "", busy: false };
+    } catch (error) {
+      console.error("Salary workbook upload failed.", error);
+      salaryImportState = {
+        fileName: file.name,
+        rows: [],
+        error: error instanceof Error ? error.message : "Could not read the salary workbook.",
+        busy: false
+      };
+    } finally {
+      render();
+      const fileInput = document.getElementById("salary-import-file");
+      if (fileInput) fileInput.value = "";
+    }
+  }
+
+  function commitSalaryUpload() {
+    if (!salaryImportState || salaryImportState.busy || !salaryImportState.rows.length) return;
+    if (salaryImportState.rows.some((row) => row.errors.length)) {
+      toast("Correct all invalid rows before importing.", true);
+      return;
+    }
+    const usedKeys = new Set(state.incomes.map(incomeEntryKey));
+    const newEntries = [];
+    for (const row of salaryImportState.rows) {
+      const entry = {
+        personId: row.personId,
+        month: row.month,
+        cutoff: row.cutoff,
+        amount: row.amount,
+        payDate: row.payDate,
+        category: row.category,
+        remarks: row.remarks
+      };
+      const key = incomeEntryKey(entry);
+      if (usedKeys.has(key)) {
+        toast(`A ${salaryCategoryLabel(row.category)} entry already exists for ${monthLabel(row.month)} with the ${row.cutoff}th cutoff. Update the workbook and upload it again.`, true);
+        return;
+      }
+      usedKeys.add(key);
+      newEntries.push({ id: id(), ...entry });
+    }
+    state.incomes.push(...newEntries);
+    if (!saveState()) {
+      state.incomes.splice(state.incomes.length - newEntries.length);
+      return;
+    }
+    salaryImportState = null;
+    render();
+    toast(`${newEntries.length} salary entr${newEntries.length === 1 ? "y" : "ies"} imported.`);
   }
 
   async function processSpreadsheetFile(file) {
@@ -1419,29 +1962,323 @@ import {
       const dueDisplay = nextDueDate
         ? `<span class="due-date-badge ${dueStatus}" title="${escapeHtml(formatDate(nextDueDate))}${dueDays !== "" ? ` · ${escapeHtml(dueDays)} days after statement` : ""}">Day ${Number(nextDueDate.slice(8, 10))}</span><div class="due-date-detail ${dueStatus}">${dueLabel ? `${dueLabel} · ` : ""}${escapeHtml(formatDate(nextDueDate))} ${dueDateInfoIcon(dueStatus)}</div>`
         : "—";
-      return `<tr><td>${escapeHtml(card.sortNo)}</td><td class="table-first"><div class="row-title"><span class="mini-card"></span><div><strong>${escapeHtml(card.name)}</strong><div class="muted" style="font-size:9px;margin-top:3px">${escapeHtml(card.bank)} ···· ${escapeHtml(card.last4 || "—")}</div></div></div></td><td>${limit ? money(limit) : "—"}</td><td>${Number(card.statementDay) ? `Day ${escapeHtml(card.statementDay)}` : "—"}</td><td>${dueDisplay}</td><td class="amount">${money(totals.balance)}</td><td>${limit ? `${utilization.toFixed(0)}%` : "—"}</td><td><button class="icon-button" data-edit="card" data-id="${escapeHtml(card.id)}">Edit</button><button class="icon-button" data-delete="card" data-id="${escapeHtml(card.id)}">×</button></td></tr>`;
-    }).join("") : `<tr><td colspan="8" class="empty-cell">No cards added yet. Add your first card to track its charges and balance.</td></tr>`;
-    return `${pageHeading("My cards", "Manage card details, limits and billing-cycle dates.", `<button class="button primary" data-action="add-card">＋ Add card</button>`)}
+      return `<tr><td>${escapeHtml(card.sortNo)}</td><td class="table-first"><div class="row-title"><span class="mini-card"></span><div><strong>${escapeHtml(card.name)}</strong><div class="muted" style="font-size:9px;margin-top:3px">${escapeHtml(card.bank)} ···· ${escapeHtml(card.last4 || "—")} · Payroll ${card.paymentDay ? `${escapeHtml(card.paymentDay)}th` : "day not set"}</div></div></div></td><td>${limit ? money(limit) : "—"}</td><td>${Number(card.statementDay) ? `Day ${escapeHtml(card.statementDay)}` : "—"}</td><td>${dueDisplay}</td><td class="amount">${money(totals.balance)}</td><td>${limit ? `${utilization.toFixed(0)}%` : "—"}</td><td><button class="icon-button" data-edit="card" data-id="${escapeHtml(card.id)}">Edit</button><button class="icon-button" data-delete="card" data-id="${escapeHtml(card.id)}" aria-label="Delete ${escapeHtml(card.name)}">×</button></td></tr>`;
+    }).join("") : `<tr><td colspan="9" class="empty-cell">No cards added yet. Add your first card to track its charges and balance.</td></tr>`;
+    return `${pageHeading("My cards", "Manage card details, billing dates and the payroll day you plan to pay each card.", `<button class="button primary" data-action="add-card">＋ Add card</button>`)}
       <section class="panel"><div class="panel-header"><div><h2 class="panel-title">Credit cards</h2><div class="panel-caption">${state.cards.length} card${state.cards.length === 1 ? "" : "s"} · Balance is calculated from recorded charges and payments</div></div></div><div class="table-wrap"><table><thead><tr><th>SORT NO.</th><th class="table-first">CARD</th><th>CREDIT LIMIT</th><th>STATEMENT DATE</th><th>PAYMENT DUE</th><th>BALANCE</th><th>UTILIZATION</th><th></th></tr></thead><tbody>${rows}</tbody></table></div></section>
       <div class="report-note">Only store the card nickname and last four digits here. Never enter a full card number, security code or PIN.</div>`;
   }
 
   function renderPeople() {
-    const monthTotal = incomeForMonth(periodMonth);
-    const rows = state.people.length ? state.people.map((person) => {
-      const cutoff15 = incomeByPersonMonthCutoff(person.id, periodMonth, "15");
-      const cutoff30 = incomeByPersonMonthCutoff(person.id, periodMonth, "30");
+    if (peopleIncomePersonId && !state.people.some((person) => person.id === peopleIncomePersonId)) {
+      peopleIncomePersonId = "";
+      sessionStorage.removeItem("ledgerly.people-income-person");
+    }
+    const monthNames = Array.from({ length: 12 }, (_, index) =>
+      new Intl.DateTimeFormat(undefined, { month: "long" }).format(new Date(today.getFullYear(), index, 1)));
+    const selectedMonthNames = peopleIncomeMonths.map((month) => monthNames[month]);
+    const selectedPerson = state.people.find((person) => person.id === peopleIncomePersonId);
+    const periodLabel = `${selectedMonthNames.length === 12 ? "All months" : selectedMonthNames.join(", ")} ${peopleIncomeYear}${selectedPerson ? ` · ${selectedPerson.name}` : ""}`;
+    const matchesSelectedPeriod = (income) => String(income.month || "").slice(0, 4) === String(peopleIncomeYear)
+      && peopleIncomeMonths.includes(Number(String(income.month || "").slice(5, 7)) - 1)
+      && (!peopleIncomePersonId || income.personId === peopleIncomePersonId);
+    const filteredIncomes = state.incomes.filter(matchesSelectedPeriod);
+    const monthTotal = filteredIncomes.reduce((sum, income) => sum + Number(income.amount || 0), 0);
+    const filteredPeople = state.people.filter((person) => !peopleIncomePersonId || person.id === peopleIncomePersonId);
+    const rows = filteredPeople.length ? filteredPeople.map((person) => {
+      const personIncome = filteredIncomes.filter((income) => income.personId === person.id);
+      const cutoff15 = personIncome.filter((income) => income.cutoff === "15").reduce((sum, income) => sum + Number(income.amount || 0), 0);
+      const cutoff30 = personIncome.filter((income) => income.cutoff === "30").reduce((sum, income) => sum + Number(income.amount || 0), 0);
       return `<tr><td class="table-first"><div class="row-title"><span class="person-avatar">${escapeHtml((person.name || "?").trim().charAt(0).toUpperCase())}</span><div><strong>${escapeHtml(person.name)}</strong>${person.note ? `<div class="muted" style="font-size:9px;margin-top:3px">${escapeHtml(person.note)}</div>` : ""}</div></div></td><td class="amount">${money(cutoff15)}</td><td class="amount">${money(cutoff30)}</td><td class="amount">${money(cutoff15 + cutoff30)}</td><td>${person.salary ? `Usual ${money(person.salary)}` : "Variable"}</td><td><button class="icon-button" data-edit="person" data-id="${escapeHtml(person.id)}">Edit</button><button class="icon-button" data-delete="person" data-id="${escapeHtml(person.id)}">×</button></td></tr>`;
     }).join("") : `<tr><td colspan="6" class="empty-cell">No people yet. Add a person before recording salary.</td></tr>`;
-    const payroll = state.incomes.filter((income) => income.month === periodMonth).sort((a, b) => (a.cutoff || "").localeCompare(b.cutoff || ""));
+    const payroll = filteredIncomes.slice().sort((a, b) =>
+      (a.month || "").localeCompare(b.month || "") || (a.cutoff || "").localeCompare(b.cutoff || ""));
     const payrollRows = payroll.length ? payroll.map((income) => {
       const person = personById(income.personId);
-      return `<tr><td class="table-first"><strong>${escapeHtml(person ? person.name : "Former person")}</strong></td><td>${income.cutoff === "15" ? "15th cutoff (1–15)" : "30th cutoff (16–end of month)"}</td><td>${formatDate(income.payDate)}</td><td class="amount">${money(income.amount)}</td><td><button class="icon-button" data-edit="income" data-id="${escapeHtml(income.id)}">Edit</button><button class="icon-button" data-delete="income" data-id="${escapeHtml(income.id)}">×</button></td></tr>`;
-    }).join("") : `<tr><td colspan="5" class="empty-cell">No salary recorded for ${escapeHtml(monthLabel(periodMonth))}.</td></tr>`;
+      return `<tr><td class="table-first"><strong>${escapeHtml(person ? person.name : "Former person")}</strong></td><td>${escapeHtml(monthLabel(income.month))}</td><td>${income.cutoff === "15" ? "15th cutoff (1–15)" : "30th cutoff (16–end of month)"}</td><td>${formatDate(income.payDate)}</td><td>${escapeHtml(salaryCategoryLabel(income.category))}</td><td class="salary-remarks">${escapeHtml(income.remarks || "—")}</td><td class="amount">${money(income.amount)}</td><td><button class="icon-button" data-edit="income" data-id="${escapeHtml(income.id)}">Edit</button><button class="icon-button" data-delete="income" data-id="${escapeHtml(income.id)}">×</button></td></tr>`;
+    }).join("") : `<tr><td colspan="8" class="empty-cell">No salary recorded for ${escapeHtml(periodLabel)}.</td></tr>`;
     const recordButton = state.people.length ? `<button class="button primary" data-action="add-income">＋ Record salary</button>` : "";
-    return `${pageHeading("People & income", "Enter the actual salary amount received in each month; the two cutoff amounts can change monthly.", `<button class="button" data-action="add-person">＋ Add person</button>${recordButton}`)}
-      <section class="panel"><div class="panel-header"><div><h2 class="panel-title">Salary by person · ${escapeHtml(monthLabel(periodMonth))}</h2><div class="panel-caption">Monthly amounts come from the two cutoff entries, not a fixed salary.</div></div><div class="period-controls"><select id="salary-report-month" aria-label="Salary report month">${monthOptions(periodMonth)}</select></div></div><div class="table-wrap"><table><thead><tr><th class="table-first">PERSON</th><th>15TH CUTOFF (1–15)</th><th>30TH CUTOFF (16–END)</th><th>MONTH TOTAL</th><th>REFERENCE ONLY</th><th></th></tr></thead><tbody>${rows}</tbody><tfoot><tr class="sheet-total-row"><th class="table-first">TOTAL ACTUAL INCOME</th><th>${money(state.incomes.filter((income) => income.month === periodMonth && income.cutoff === "15").reduce((sum, income) => sum + Number(income.amount || 0), 0))}</th><th>${money(state.incomes.filter((income) => income.month === periodMonth && income.cutoff === "30").reduce((sum, income) => sum + Number(income.amount || 0), 0))}</th><th>${money(monthTotal)}</th><th colspan="2"></th></tr></tfoot></table></div></section>
-      <section class="panel table-panel"><div class="panel-header"><div><h2 class="panel-title">Salary entries</h2><div class="panel-caption">${payroll.length} cutoff entr${payroll.length === 1 ? "y" : "ies"} for ${escapeHtml(monthLabel(periodMonth))}</div></div>${recordButton}</div><div class="table-wrap"><table><thead><tr><th class="table-first">PERSON</th><th>CUTOFF PERIOD</th><th>RECEIVED DATE</th><th>AMOUNT</th><th></th></tr></thead><tbody>${payrollRows}</tbody></table></div></section>`;
+    const salaryFileActions = `<button class="button" type="button" data-action="download-salary-template">↓ Download Excel template</button><button class="button" type="button" data-action="select-salary-file">↑ Upload Excel</button><input id="salary-import-file" type="file" accept=".xlsx,.xls,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel" hidden>`;
+    const yearFilter = searchableFilterDropdown("people-income-year", "Year", peopleIncomeYear, peopleIncomeYearOptions());
+    const personFilter = searchableFilterDropdown("people-income-person", "Person", peopleIncomePersonId, peopleIncomePersonOptions());
+    const monthFilter = peopleIncomeMonthFilter();
+    return `${pageHeading("People & income", "Enter the actual salary amount received in each month; the two cutoff amounts can change monthly.", `<button class="button" data-action="add-person">＋ Add person</button>${recordButton}${salaryFileActions}`)}
+      ${renderSalaryImportPanel()}
+      <div class="period-controls salary-period-controls">${yearFilter}${monthFilter}${personFilter}</div>
+      <details class="panel salary-accordion" data-salary-accordion="people"${salaryPeopleExpanded ? " open" : ""}><summary class="panel-header salary-accordion-header"><div><h2 class="panel-title">Salary by person · ${escapeHtml(periodLabel)}</h2><div class="panel-caption">Monthly amounts come from the two cutoff entries, not a fixed salary.</div></div></summary><div class="table-wrap"><table><thead><tr><th class="table-first">PERSON</th><th>15TH CUTOFF (1–15)</th><th>30TH CUTOFF (16–END)</th><th>SELECTED TOTAL</th><th>REFERENCE ONLY</th><th></th></tr></thead><tbody>${rows}</tbody><tfoot><tr class="sheet-total-row"><th class="table-first">TOTAL ACTUAL INCOME</th><th>${money(filteredIncomes.filter((income) => income.cutoff === "15").reduce((sum, income) => sum + Number(income.amount || 0), 0))}</th><th>${money(filteredIncomes.filter((income) => income.cutoff === "30").reduce((sum, income) => sum + Number(income.amount || 0), 0))}</th><th>${money(monthTotal)}</th><th colspan="2"></th></tr></tfoot></table></div></details>
+      <details class="panel table-panel salary-accordion" data-salary-accordion="entries"${salaryEntriesExpanded ? " open" : ""}><summary class="panel-header salary-accordion-header"><div><h2 class="panel-title">Salary entries</h2><div class="panel-caption">${payroll.length} cutoff entr${payroll.length === 1 ? "y" : "ies"} for ${escapeHtml(periodLabel)}</div></div></summary><div class="table-wrap"><table><thead><tr><th class="table-first">PERSON</th><th>MONTH</th><th>CUTOFF PERIOD</th><th>RECEIVED DATE</th><th>CATEGORY</th><th>REMARKS / DETAILS</th><th>AMOUNT</th><th></th></tr></thead><tbody>${payrollRows}</tbody></table></div></details>`;
+  }
+
+  function expenseYearOptions(selectedYear) {
+    const firstYear = Math.min(today.getFullYear() - 5, Number(selectedYear));
+    const lastYear = Math.max(today.getFullYear() + 2, Number(selectedYear));
+    return Array.from({ length: lastYear - firstYear + 1 }, (_, index) => firstYear + index)
+      .map((year) => `<option value="${year}" ${year === Number(selectedYear) ? "selected" : ""}>${year}</option>`)
+      .join("");
+  }
+
+  function expenseMonthNumber(value) {
+    const text = String(value == null ? "" : value).trim();
+    if (/^(?:0?[1-9]|1[0-2])$/.test(text)) return Number(text);
+    return monthNumbers[text.slice(0, 3).toUpperCase()] || 0;
+  }
+
+  function expenseTypeById(typeId) {
+    return state.expenseTypes.find((expenseType) => expenseType.id === typeId);
+  }
+
+  function renderExpenses() {
+    const monthOptions = Array.from({ length: 12 }, (_, index) => {
+      const month = String(index + 1).padStart(2, "0");
+      const label = new Intl.DateTimeFormat(undefined, { month: "long" }).format(new Date(today.getFullYear(), index, 1));
+      return `<option value="${month}" ${month === expenseReportMonth ? "selected" : ""}>${label}</option>`;
+    }).join("");
+    const expenseMonth = `${expenseReportYear}-${expenseReportMonth}`;
+    const expenses = state.expenses.filter((expense) => expense.month === expenseMonth)
+      .sort((a, b) => (a.cutoff || "").localeCompare(b.cutoff || "") || (expenseTypeById(a.expenseTypeId)?.name || "").localeCompare(expenseTypeById(b.expenseTypeId)?.name || ""));
+    const total = expenses.reduce((sum, expense) => sum + Number(expense.amount || 0), 0);
+    const rows = expenses.length ? expenses.map((expense) => {
+      const type = expenseTypeById(expense.expenseTypeId);
+      return `<tr><td class="table-first"><strong>${escapeHtml(type?.name || "Removed expense type")}</strong></td><td>${escapeHtml(monthLabel(expense.month))}</td><td>${expense.cutoff === "15" ? "15th" : "30th"}</td><td class="amount">${money(expense.amount)}</td><td class="salary-remarks">${escapeHtml(expense.remarks || "—")}</td><td><button class="icon-button" data-expense-edit="${escapeHtml(expense.id)}">Edit</button><button class="icon-button" data-expense-delete="${escapeHtml(expense.id)}" aria-label="Delete expense">×</button></td></tr>`;
+    }).join("") : `<tr><td colspan="6" class="empty-cell">No expenses recorded for ${escapeHtml(monthLabel(expenseMonth))}.</td></tr>`;
+    const typeRows = state.expenseTypes.map((expenseType) =>
+      `<tr><td class="table-first"><strong>${escapeHtml(expenseType.name)}</strong></td><td><button class="icon-button" data-expense-type-edit="${escapeHtml(expenseType.id)}">Rename</button><button class="icon-button" data-expense-type-delete="${escapeHtml(expenseType.id)}" aria-label="Delete ${escapeHtml(expenseType.name)}">×</button></td></tr>`
+    ).join("");
+    const actions = `<button class="button primary" data-action="add-expense">＋ Add expense</button><button class="button" type="button" data-action="select-expense-file">↑ Upload Excel / CSV</button><a class="button" download="monthly-expenses-template.csv" href="data:text/csv;charset=utf-8,Expense%20Type%2CMonth%2CYear%2CPay%20Cutoff%2CAmount%2CRemarks%0ARent%2CJanuary%2C2026%2C15%2C10000%2CMonthly%20rent">↓ Download CSV template</a><input id="expense-import-file" type="file" accept=".xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv" hidden>`;
+    return `${pageHeading("Monthly expenses", "Track regular and one-time expenses by month and 15th/30th cutoff.", actions)}
+      ${renderExpenseImportPanel()}
+      <div class="cards-grid"><div class="metric-card"><div class="metric-top"><span class="metric-label">EXPENSES THIS MONTH</span><span class="metric-icon amber">−</span></div><div class="metric-value">${money(total)}</div><div class="metric-foot">${escapeHtml(monthLabel(expenseMonth))} · ${expenses.length} entr${expenses.length === 1 ? "y" : "ies"}</div></div></div>
+      <div class="period-controls salary-period-controls"><label class="form-field"><span>Month</span><select id="expense-report-month" aria-label="Filter expenses by month">${monthOptions}</select></label><label class="form-field"><span>Year</span><select id="expense-report-year" aria-label="Filter expenses by year">${expenseYearOptions(expenseReportYear)}</select></label></div>
+      <section class="panel table-panel"><div class="panel-header"><div><h2 class="panel-title">Expenses · ${escapeHtml(monthLabel(expenseMonth))}</h2><div class="panel-caption">${expenses.length} entr${expenses.length === 1 ? "y" : "ies"} · Total ${money(total)}</div></div></div><div class="table-wrap"><table><thead><tr><th class="table-first">EXPENSE TYPE</th><th>MONTH</th><th>PAY CUTOFF</th><th>AMOUNT</th><th>REMARKS</th><th></th></tr></thead><tbody>${rows}</tbody><tfoot><tr class="sheet-total-row"><th class="table-first" colspan="3">MONTH TOTAL</th><th class="amount">${money(total)}</th><th colspan="2"></th></tr></tfoot></table></div></section>
+      <section class="panel table-panel"><div class="panel-header"><div><h2 class="panel-title">Expense types</h2><div class="panel-caption">Maintain the names available when recording expenses.</div></div><button class="button small" data-action="add-expense-type">＋ Add type</button></div><div class="table-wrap"><table><thead><tr><th class="table-first">TYPE NAME</th><th></th></tr></thead><tbody>${typeRows}</tbody></table></div></section>`;
+  }
+
+  function renderExpenseImportPanel() {
+    if (!expenseImportState) return "";
+    const invalidRows = expenseImportState.rows.filter((row) => row.errors.length).length;
+    const rows = expenseImportState.rows.map((row) => {
+      const status = row.errors.length
+        ? `<span class="import-error">${escapeHtml(row.errors.join("; "))}</span>`
+        : '<span class="status-pill">Ready</span>';
+      return `<tr><td>${row.rowNumber}</td><td>${escapeHtml(row.expenseTypeName || row.expenseTypeRaw)}</td><td>${escapeHtml(row.monthName || row.monthRaw)}</td><td>${escapeHtml(row.year || row.yearRaw)}</td><td>${row.cutoff ? `${row.cutoff}th` : escapeHtml(row.cutoffRaw)}</td><td class="amount">${Number.isFinite(row.amount) ? money(row.amount) : escapeHtml(row.amountRaw)}</td><td class="salary-remarks">${escapeHtml(row.remarks)}</td><td>${status}</td></tr>`;
+    }).join("");
+    const actions = `${expenseImportState.rows.length || expenseImportState.error ? '<button class="button" type="button" data-action="cancel-expense-import">Cancel</button>' : ""}${expenseImportState.rows.length ? `<button class="button primary" type="button" data-action="commit-expense-import"${invalidRows || expenseImportState.busy ? " disabled" : ""}>Import ${expenseImportState.rows.length - invalidRows} entr${expenseImportState.rows.length - invalidRows === 1 ? "y" : "ies"}</button>` : ""}`;
+    return `<section class="panel salary-import-panel"><div class="panel-header"><div><h2 class="panel-title">Expense import preview</h2><div class="panel-caption">${escapeHtml(expenseImportState.fileName)} · ${expenseImportState.rows.length} data row${expenseImportState.rows.length === 1 ? "" : "s"}${invalidRows ? ` · ${invalidRows} need correction` : ""}</div></div><div class="heading-actions">${actions}</div></div>${expenseImportState.error ? `<div class="import-error" role="alert">${escapeHtml(expenseImportState.error)}</div>` : ""}${expenseImportState.busy ? '<div class="import-status">Reading expense workbook…</div>' : ""}${rows ? `<div class="table-wrap"><table><thead><tr><th>ROW</th><th>EXPENSE TYPE</th><th>MONTH</th><th>YEAR</th><th>CUTOFF</th><th>AMOUNT</th><th>REMARKS</th><th>STATUS</th></tr></thead><tbody>${rows}</tbody></table></div><div class="report-note">Rows with errors must be corrected and uploaded again. Nothing is saved until you choose Import.</div>` : ""}</section>`;
+  }
+
+  function openExpenseForm(record) {
+    const editing = Boolean(record);
+    const currentDate = new Date();
+    const month = record?.month ? Number(record.month.slice(5, 7)) : currentDate.getMonth() + 1;
+    const year = record?.month ? Number(record.month.slice(0, 4)) : currentDate.getFullYear();
+    const monthOptions = Array.from({ length: 12 }, (_, index) => {
+      const value = index + 1;
+      const label = new Intl.DateTimeFormat(undefined, { month: "long" }).format(new Date(year, index, 1));
+      return `<option value="${value}" ${value === month ? "selected" : ""}>${label}</option>`;
+    }).join("");
+    const fields = `<div class="form-field full"><label for="expenseTypeId">Expense type *</label><select id="expenseTypeId" name="expenseTypeId" required>${state.expenseTypes.map((type) => `<option value="${escapeHtml(type.id)}" ${type.id === record?.expenseTypeId ? "selected" : ""}>${escapeHtml(type.name)}</option>`).join("")}</select></div>
+      <div class="form-field"><label for="expenseMonth">Month *</label><select id="expenseMonth" name="monthNumber" required>${monthOptions}</select></div>
+      <div class="form-field"><label for="expenseYear">Year *</label><select id="expenseYear" name="year" required>${expenseYearOptions(year)}</select></div>
+      <div class="form-field"><label for="expenseCutoff">Pay cutoff *</label><select id="expenseCutoff" name="cutoff" required><option value="15" ${record?.cutoff !== "30" ? "selected" : ""}>15th</option><option value="30" ${record?.cutoff === "30" ? "selected" : ""}>30th</option></select></div>
+      <div class="form-field"><label for="expenseAmount">Amount *</label><input id="expenseAmount" name="amount" type="number" min="0" step="0.01" required value="${escapeHtml(record?.amount ?? "")}" placeholder="0.00"></div>
+      <div class="form-field full"><label for="expenseRemarks">Remarks</label><textarea id="expenseRemarks" name="remarks" rows="3" maxlength="500" placeholder="Optional details">${escapeHtml(record?.remarks || "")}</textarea></div>`;
+    openSimpleModal(editing ? "Edit expense" : "Add monthly expense", "Enter an expense for the selected month and payroll cutoff.", fields, editing ? "Save expense" : "Add expense", (data) => {
+      const monthValue = Number(data.monthNumber);
+      const yearValue = Number(data.year);
+      const amount = Number(data.amount);
+      if (!expenseTypeById(data.expenseTypeId) || !Number.isInteger(monthValue) || monthValue < 1 || monthValue > 12
+        || !Number.isInteger(yearValue) || yearValue < 1900 || yearValue > 9999
+        || !["15", "30"].includes(data.cutoff) || !Number.isFinite(amount) || amount < 0) {
+        toast("Check the expense type, month, year, cutoff and amount.", true);
+        return false;
+      }
+      const expenseData = {
+        expenseTypeId: data.expenseTypeId,
+        month: `${yearValue}-${String(monthValue).padStart(2, "0")}`,
+        cutoff: data.cutoff,
+        amount,
+        remarks: String(data.remarks || "").trim()
+      };
+      if (editing) state.expenses = state.expenses.map((expense) => expense.id === record.id ? { ...expense, ...expenseData } : expense);
+      else state.expenses.push({ id: id(), ...expenseData });
+      if (!saveState()) return false;
+      closeModal();
+      render();
+      toast(`Expense ${editing ? "updated" : "added"}.`);
+      return true;
+    });
+  }
+
+  function openExpenseTypeForm(record) {
+    const editing = Boolean(record);
+    const fields = `<div class="form-field full"><label for="expenseTypeName">Expense type name *</label><input id="expenseTypeName" name="name" required maxlength="60" value="${escapeHtml(record?.name || "")}" placeholder="e.g. Rent"></div>`;
+    openSimpleModal(editing ? "Rename expense type" : "Add expense type", "Manage the type names available for monthly expenses.", fields, editing ? "Save name" : "Add type", (data) => {
+      const name = String(data.name || "").trim();
+      if (!name) {
+        toast("Enter an expense type name.", true);
+        return false;
+      }
+      if (state.expenseTypes.some((type) => type.id !== (record?.id || "") && type.name.toLowerCase() === name.toLowerCase())) {
+        toast("That expense type already exists.", true);
+        return false;
+      }
+      if (editing) state.expenseTypes = state.expenseTypes.map((type) => type.id === record.id ? { ...type, name } : type);
+      else state.expenseTypes.push({ id: id(), name });
+      if (!saveState()) return false;
+      closeModal();
+      render();
+      toast(`Expense type ${editing ? "renamed" : "added"}.`);
+      return true;
+    });
+  }
+
+  function openSimpleModal(title, intro, fields, submitLabel, onSubmit) {
+    const modalRoot = document.getElementById("modal-root");
+    modalRoot.innerHTML = `<div class="modal-backdrop" data-close-modal><section class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title"><div class="modal-header"><div><h2 id="modal-title">${escapeHtml(title)}</h2><p>${escapeHtml(intro)}</p></div><button class="modal-close" type="button" data-close-modal aria-label="Close">×</button></div><form class="modal-form" id="simple-record-form"><div class="form-grid">${fields}</div><div class="form-actions"><span></span><div class="form-actions-right"><button type="button" class="button" data-close-modal>Cancel</button><button type="submit" class="button primary">${escapeHtml(submitLabel)}</button></div></div></form></section></div>`;
+    modalRoot.querySelector(".modal-backdrop").addEventListener("click", (event) => {
+      if (event.target.hasAttribute("data-close-modal")) closeModal();
+    });
+    modalRoot.querySelector("#simple-record-form").addEventListener("submit", (event) => {
+      event.preventDefault();
+      if (!event.currentTarget.reportValidity()) return;
+      const data = Object.fromEntries(new FormData(event.currentTarget).entries());
+      onSubmit(data);
+    });
+    modalRoot.querySelector("input, select, textarea")?.focus();
+  }
+
+  function deleteExpense(expenseId) {
+    const expense = state.expenses.find((item) => item.id === expenseId);
+    if (!expense || !window.confirm(`Delete this ${expenseTypeById(expense.expenseTypeId)?.name || "expense"} entry?`)) return;
+    state.expenses = state.expenses.filter((item) => item.id !== expenseId);
+    if (!saveState()) return;
+    render();
+    toast("Expense deleted.");
+  }
+
+  function deleteExpenseType(typeId) {
+    const expenseType = expenseTypeById(typeId);
+    if (!expenseType) return;
+    if (state.expenseTypes.length <= 1) return toast("Keep at least one expense type.", true);
+    if (state.expenses.some((expense) => expense.expenseTypeId === typeId)) {
+      return toast("This type is used by saved expenses. Rename it instead, or delete those expenses first.", true);
+    }
+    if (!window.confirm(`Delete the expense type "${expenseType.name}"?`)) return;
+    state.expenseTypes = state.expenseTypes.filter((type) => type.id !== typeId);
+    if (!saveState()) return;
+    render();
+    toast("Expense type deleted.");
+  }
+
+  async function processExpenseUpload(file) {
+    if (!file) return;
+    expenseImportState = { fileName: file.name, rows: [], error: "", busy: true };
+    render();
+    try {
+      if (!/\.(xlsx|xls|csv)$/i.test(file.name)) throw new Error("Choose an Excel workbook or CSV file.");
+      if (file.size > 20 * 1024 * 1024) throw new Error("Please choose a file smaller than 20 MB.");
+      const xlsx = await loadScript(XLSX_CDN, "XLSX");
+      const workbook = xlsx.read(await file.arrayBuffer(), { type: "array", cellDates: true, raw: true });
+      const sheetName = workbook.SheetNames[0];
+      if (!sheetName) throw new Error("The workbook has no worksheets.");
+      const values = xlsx.utils.sheet_to_json(workbook.Sheets[sheetName], { header: 1, raw: true, defval: "" });
+      if (!values.length) throw new Error("The first worksheet is empty.");
+      const headers = values[0].map((value) => String(value == null ? "" : value).trim().toLowerCase().replace(/[^a-z0-9]/g, ""));
+      const findColumn = (...names) => headers.findIndex((header) => names.includes(header));
+      const columns = {
+        type: findColumn("expensetype", "expensecategory", "type", "category", "categoryname"),
+        month: findColumn("month", "expensemonth", "salarymonth"),
+        year: findColumn("year", "expenseyear", "salaryyear"),
+        cutoff: findColumn("paycutoff", "payrollcutoff", "cutoff", "cutoffperiod"),
+        amount: findColumn("amount", "expenseamount"),
+        remarks: findColumn("remarks", "details", "notes")
+      };
+      const required = ["type", "month", "year", "cutoff", "amount"];
+      const missing = required.filter((key) => columns[key] < 0);
+      if (missing.length) {
+        const labels = { type: "Expense Type", month: "Month", year: "Year", cutoff: "Pay Cutoff", amount: "Amount" };
+        throw new Error(`Missing required columns: ${missing.map((key) => labels[key]).join(", ")}.`);
+      }
+      const dataRows = values.slice(1).map((cells, index) => ({ cells, rowNumber: index + 2 }))
+        .filter(({ cells }) => cells.some((value) => String(value == null ? "" : value).trim() !== ""));
+      if (!dataRows.length) throw new Error("No expense data rows were found in the first worksheet.");
+      const getCell = (cells, column) => column < 0 ? "" : cells[column];
+      expenseImportState.rows = dataRows.map(({ cells, rowNumber }) => {
+        const expenseTypeRaw = String(getCell(cells, columns.type) || "").trim();
+        const matchedType = state.expenseTypes.find((type) => type.name.toLowerCase() === expenseTypeRaw.toLowerCase());
+        const monthRaw = getCell(cells, columns.month);
+        const month = expenseMonthNumber(monthRaw);
+        const yearRaw = getCell(cells, columns.year);
+        const yearText = String(yearRaw == null ? "" : yearRaw).trim();
+        const year = /^\d{4}$/.test(yearText) ? Number(yearText) : 0;
+        const cutoffRaw = getCell(cells, columns.cutoff);
+        const cutoff = salaryCutoffFromCell(cutoffRaw);
+        const amountRaw = getCell(cells, columns.amount);
+        const amount = spreadsheetAmount(amountRaw);
+        const remarks = String(getCell(cells, columns.remarks) || "").trim();
+        const errors = [];
+        if (!matchedType) errors.push(expenseTypeRaw ? "Expense type not found; add it under Expense types first" : "Expense type is required");
+        if (!month) errors.push("Month is invalid");
+        if (!year || year < 1900) errors.push("Year must be four digits");
+        if (!cutoff) errors.push("Pay Cutoff must be 15 or 30");
+        if (!String(amountRaw == null ? "" : amountRaw).trim() || !Number.isFinite(amount) || amount < 0) errors.push("Amount must be zero or greater");
+        if (remarks.length > 500) errors.push("Remarks may not exceed 500 characters");
+        return {
+          rowNumber, expenseTypeRaw, expenseTypeId: matchedType?.id || "",
+          expenseTypeName: matchedType?.name || "", monthRaw,
+          month: month ? `${year || 2000}-${String(month).padStart(2, "0")}` : "",
+          monthName: month ? new Intl.DateTimeFormat(undefined, { month: "long" }).format(new Date(2000, month - 1, 1)) : "",
+          year, yearRaw, cutoffRaw, cutoff, amountRaw, amount, remarks, errors
+        };
+      });
+      expenseImportState.error = "";
+    } catch (error) {
+      console.error("Expense workbook upload failed.", error);
+      expenseImportState.rows = [];
+      expenseImportState.error = error instanceof Error ? error.message : "Could not read the expense workbook.";
+    } finally {
+      expenseImportState.busy = false;
+      render();
+      const fileInput = document.getElementById("expense-import-file");
+      if (fileInput) fileInput.value = "";
+    }
+  }
+
+  function commitExpenseUpload() {
+    if (!expenseImportState || expenseImportState.busy || !expenseImportState.rows.length) return;
+    if (expenseImportState.rows.some((row) => row.errors.length)) {
+      toast("Correct all invalid rows before importing.", true);
+      return;
+    }
+    state.expenses.push(...expenseImportState.rows.map((row) => ({
+      id: id(),
+      expenseTypeId: row.expenseTypeId,
+      month: row.month,
+      cutoff: row.cutoff,
+      amount: row.amount,
+      remarks: row.remarks
+    })));
+    if (!saveState()) return;
+    const count = expenseImportState.rows.length;
+    expenseImportState = null;
+    render();
+    toast(`${count} expense entr${count === 1 ? "y" : "ies"} imported.`);
+  }
+
+  function renderSalaryImportPanel() {
+    if (!salaryImportState) return "";
+    const invalidRows = salaryImportState.rows.filter((row) => row.errors.length).length;
+    const validRows = salaryImportState.rows.length - invalidRows;
+    const rows = salaryImportState.rows.map((row) => {
+      const person = personById(row.personId);
+      const status = row.errors.length
+        ? `<span class="import-error">${escapeHtml(row.errors.join("; "))}</span>`
+        : '<span class="status-pill">Ready</span>';
+      const amount = Number.isFinite(row.amount) ? money(row.amount) : escapeHtml(row.amountRaw);
+      return `<tr><td>${row.rowNumber}</td><td>${escapeHtml(person ? person.name : row.personName)}</td><td>${escapeHtml(row.month || row.monthRaw)}</td><td>${row.cutoff ? `${row.cutoff}th` : escapeHtml(row.cutoffRaw)}</td><td>${escapeHtml(row.category ? salaryCategoryLabel(row.category) : row.categoryRaw || "Regular salary")}</td><td>${escapeHtml(row.payDate || row.payDateRaw)}</td><td class="amount">${amount}</td><td class="salary-remarks">${escapeHtml(row.remarks)}</td><td>${status}</td></tr>`;
+    }).join("");
+    const actions = `${salaryImportState.rows.length || salaryImportState.error ? '<button class="button" type="button" data-action="cancel-salary-import">Cancel</button>' : ""}${salaryImportState.rows.length ? `<button class="button primary" type="button" data-action="commit-salary-import"${invalidRows || salaryImportState.busy ? " disabled" : ""}>Import ${validRows} entr${validRows === 1 ? "y" : "ies"}</button>` : ""}`;
+    return `<section class="panel salary-import-panel"><div class="panel-header"><div><h2 class="panel-title">Salary import preview</h2><div class="panel-caption">${escapeHtml(salaryImportState.fileName)} · ${salaryImportState.rows.length} data row${salaryImportState.rows.length === 1 ? "" : "s"}${invalidRows ? ` · ${invalidRows} need${invalidRows === 1 ? "s" : ""} correction` : ""}</div></div><div class="heading-actions">${actions}</div></div>${salaryImportState.error ? `<div class="import-error" role="alert">${escapeHtml(salaryImportState.error)}</div>` : ""}${salaryImportState.busy ? '<div class="import-status">Reading Excel workbook…</div>' : ""}${salaryImportState.rows.length ? `<div class="table-wrap"><table><thead><tr><th>ROW</th><th>PERSON</th><th>MONTH</th><th>CUTOFF</th><th>CATEGORY</th><th>RECEIVED DATE</th><th>AMOUNT</th><th>REMARKS / DETAILS</th><th>STATUS</th></tr></thead><tbody>${rows}</tbody></table></div><div class="report-note">Rows with errors must be fixed in the workbook and uploaded again. No entries are saved until you choose Import.</div>` : ""}</section>`;
   }
 
   function optionList(items, selectedId, emptyText) {
@@ -1474,6 +2311,13 @@ import {
 
   function openForm(kind, record) {
     const editing = Boolean(record);
+    const storedPersonExists = state.people.some((person) => person.id === salaryFormPersonId);
+    const salaryPersonSelection = record?.personId || (storedPersonExists ? salaryFormPersonId : "");
+    const salaryMonthSelection = record?.month || salaryFormMonth;
+    const salaryCategorySelection = record?.category || "regular";
+    const salaryCutoffSelection = record?.cutoff || availableIncomeCutoff(
+      salaryPersonSelection, salaryMonthSelection, salaryCategorySelection, "15"
+    );
     const forms = {
       card: {
         title: editing ? "Edit card" : "Add a credit card",
@@ -1483,6 +2327,7 @@ import {
           <div class="form-field"><label for="bank">Bank or issuer *</label><input id="bank" name="bank" required maxlength="60" placeholder="e.g. North Bank" value="${escapeHtml(record?.bank || "")}"></div>
           <div class="form-field"><label for="last4">Last 4 digits</label><input id="last4" name="last4" inputmode="numeric" pattern="[0-9]{0,4}" maxlength="4" placeholder="0000" value="${escapeHtml(record?.last4 || "")}"></div>
           <div class="form-field"><label for="limit">Credit limit</label><input id="limit" name="limit" type="number" min="0" step="0.01" value="${escapeHtml(record?.limit || "")}" placeholder="0.00"></div>
+          <div class="form-field"><label for="paymentDay">Payment day *</label><select id="paymentDay" name="paymentDay" required><option value="" ${record?.paymentDay ? "" : "selected"} disabled>Select a payroll day</option><option value="15" ${String(record?.paymentDay) === "15" ? "selected" : ""}>15th</option><option value="30" ${String(record?.paymentDay) === "30" ? "selected" : ""}>30th</option></select><small class="form-help">A payroll reminder tag only; this does not schedule or record a payment.</small></div>
           <div class="form-field"><label for="statementDay">Statement day *</label><input id="statementDay" name="statementDay" type="number" required min="1" max="31" value="${escapeHtml(record?.statementDay || "")}" placeholder="1–31"></div>
           <div class="form-field"><label for="dueDaysAfterStatement">Payment due after statement (days) *</label><input id="dueDaysAfterStatement" name="dueDaysAfterStatement" type="number" required min="0" max="90" value="${escapeHtml(estimatedDaysAfterStatement(record) ?? "")}" placeholder="e.g. 20"><small class="calculated-due-preview" id="calculated-due-preview">${escapeHtml(cardDuePreviewText(record?.statementDay, estimatedDaysAfterStatement(record)))}</small></div>
           <div class="form-field full"><div class="form-help">The payment due date is calculated from the statement date plus these days. It can fall in the following month; the card list shows the next calculated due date.</div></div>`,
@@ -1498,13 +2343,21 @@ import {
       },
       income: {
         title: editing ? "Edit salary entry" : "Record salary",
-        intro: "Enter the actual amount for this person's selected month and pay cutoff.",
-        fields: `<div class="form-field full"><label for="personId">Person *</label><select id="personId" name="personId" required>${optionList(state.people, record?.personId || "", "Select a person")}</select></div>
-          <div class="form-field"><label for="month">Salary month *</label><input id="month" name="month" type="month" required value="${escapeHtml(record?.month || periodMonth)}"></div>
-          <div class="form-field"><label for="cutoff">Pay cutoff *</label><select id="cutoff" name="cutoff" required><option value="15" ${record?.cutoff !== "30" ? "selected" : ""}>15th cutoff (1st–15th)</option><option value="30" ${record?.cutoff === "30" ? "selected" : ""}>30th cutoff (16th–end)</option></select></div>
+        intro: "Record a salary payment, bonus, adjustment or other income item.",
+        fields: `<div class="form-field full"><label for="personId">Person *</label><select id="personId" name="personId" required>${optionList(state.people, salaryPersonSelection, "Select a person")}</select></div>
+          <div class="form-field"><label for="month">Salary month *</label><input id="month" name="month" type="month" required value="${escapeHtml(salaryMonthSelection)}"></div>
+          <div class="form-field"><label for="cutoff">Pay cutoff *</label><select id="cutoff" name="cutoff" required><option value="15" ${salaryCutoffSelection === "15" ? "selected" : ""}>15th cutoff (1st–15th)</option><option value="30" ${salaryCutoffSelection === "30" ? "selected" : ""}>30th cutoff (16th–end)</option></select></div>
           <div class="form-field"><label for="amount">Salary amount *</label><input id="amount" name="amount" type="number" required min="0" step="0.01" placeholder="0.00" value="${escapeHtml(record?.amount ?? "")}"></div>
           <div class="form-field"><label for="payDate">Received date</label><input id="payDate" name="payDate" type="date" value="${escapeHtml(record?.payDate || cutoffDate(record?.month || periodMonth, record?.cutoff || "15"))}"></div>
-          <div class="form-field full"><div class="form-help">The 30th cutoff covers the 16th through the last day of the month (including February 28/29).</div></div>`,
+          <div class="form-field"><label for="category">Category *</label><select id="category" name="category" required>
+            <option value="regular" ${salaryCategorySelection === "regular" ? "selected" : ""}>Regular salary</option>
+            <option value="bonus" ${salaryCategorySelection === "bonus" ? "selected" : ""}>Bonus</option>
+            <option value="adjustment" ${salaryCategorySelection === "adjustment" ? "selected" : ""}>Adjustment</option>
+            <option value="13th-month" ${salaryCategorySelection === "13th-month" ? "selected" : ""}>13th month</option>
+            <option value="other" ${salaryCategorySelection === "other" ? "selected" : ""}>Other</option>
+          </select></div>
+          <div class="form-field full"><label for="remarks">Remarks / other details (optional)</label><textarea id="remarks" name="remarks" rows="3" maxlength="500" placeholder="Add context for this salary entry">${escapeHtml(record?.remarks || "")}</textarea></div>
+          <div class="form-field full"><div class="form-help">The 30th cutoff covers the 16th through the last day of the month (including February 28/29). You can add multiple entries for the same cutoff.</div></div>`,
         submit: editing ? "Save changes" : "Record salary"
       },
       transaction: {
@@ -1569,9 +2422,15 @@ import {
       }
       const collection = kind === "card" ? "cards" : kind === "person" ? "people" : kind === "transaction" ? "transactions" : kind === "income" ? "incomes" : "payments";
       if (kind === "income") {
-        const duplicate = state.incomes.find((income) => income.id !== (record?.id || "") && income.personId === data.personId && income.month === data.month && income.cutoff === data.cutoff);
+        salaryFormPersonId = data.personId;
+        salaryFormMonth = data.month;
+        sessionStorage.setItem("ledgerly.salary-form-person", salaryFormPersonId);
+        sessionStorage.setItem("ledgerly.salary-form-month", salaryFormMonth);
+        const duplicate = state.incomes.some((income) =>
+          income.id !== (record?.id || "") && incomeEntryKey(income) === incomeEntryKey(data));
         if (duplicate) {
-          toast("A salary entry already exists for this person, month and cutoff. Edit that entry instead.", true);
+          const cutoffLabel = data.cutoff === "15" ? "15th" : "30th";
+          toast(`A ${salaryCategoryLabel(data.category)} entry already exists for this person in ${monthLabel(data.month)} with the ${cutoffLabel} cutoff. Please select a different pay cutoff period.`, true);
           return;
         }
         if (!data.payDate) data.payDate = cutoffDate(data.month, data.cutoff);
@@ -1595,15 +2454,33 @@ import {
       });
       if (cardSelect.value) modalRoot.querySelector("#dueDate").value = defaultDueDate(cardById(cardSelect.value));
     }
-    if (kind === "income" && !record) {
+    if (kind === "income") {
+      const personInput = modalRoot.querySelector("#personId");
       const monthInput = modalRoot.querySelector("#month");
       const cutoffInput = modalRoot.querySelector("#cutoff");
+      const categoryInput = modalRoot.querySelector("#category");
       const payDateInput = modalRoot.querySelector("#payDate");
       const updateCutoffDate = () => {
-        payDateInput.value = cutoffDate(monthInput.value, cutoffInput.value);
+        if (!record) payDateInput.value = cutoffDate(monthInput.value, cutoffInput.value);
       };
-      monthInput.addEventListener("change", updateCutoffDate);
-      cutoffInput.addEventListener("change", updateCutoffDate);
+      const updateAvailableCutoff = (preferredCutoff = "15") => {
+        cutoffInput.value = availableIncomeCutoff(
+          personInput.value, monthInput.value, categoryInput.value, preferredCutoff, record?.id || ""
+        );
+        updateCutoffDate();
+      };
+      personInput.addEventListener("change", () => {
+        salaryFormPersonId = personInput.value;
+        sessionStorage.setItem("ledgerly.salary-form-person", salaryFormPersonId);
+        updateAvailableCutoff();
+      });
+      monthInput.addEventListener("change", () => {
+        salaryFormMonth = monthInput.value;
+        sessionStorage.setItem("ledgerly.salary-form-month", salaryFormMonth);
+        updateAvailableCutoff();
+      });
+      categoryInput.addEventListener("change", () => updateAvailableCutoff());
+      cutoffInput.addEventListener("change", () => updateAvailableCutoff(cutoffInput.value));
     }
     const firstInput = modalRoot.querySelector("input, select");
     if (firstInput) firstInput.focus();
@@ -1670,8 +2547,24 @@ import {
         firstAmount?.scrollIntoView({ block: "center", inline: "center" });
       }
       if (action === "export-monthly-csv") exportMonthlyCsv();
+      if (action === "download-salary-template") downloadSalaryTemplate();
+      if (action === "select-salary-file") document.getElementById("salary-import-file")?.click();
+      if (action === "commit-salary-import") commitSalaryUpload();
+      if (action === "add-expense") openExpenseForm();
+      if (action === "add-expense-type") openExpenseTypeForm();
+      if (action === "select-expense-file") document.getElementById("expense-import-file")?.click();
+      if (action === "commit-expense-import") commitExpenseUpload();
+      if (action === "cancel-expense-import") {
+        expenseImportState = null;
+        render();
+      }
+      if (action === "cancel-salary-import") {
+        salaryImportState = null;
+        render();
+      }
     }));
     document.getElementById("page-content").querySelectorAll("[data-page]").forEach((button) => button.addEventListener("click", () => {
+      if (temporarilyHiddenPages.has(button.dataset.page)) return;
       activePage = button.dataset.page;
       render();
     }));
@@ -1682,6 +2575,16 @@ import {
       if (item) openForm(kind, item);
     }));
     document.querySelectorAll("[data-delete]").forEach((button) => button.addEventListener("click", () => deleteRecord(button.dataset.delete, button.dataset.id)));
+    document.querySelectorAll("[data-expense-edit]").forEach((button) => button.addEventListener("click", () => {
+      const expense = state.expenses.find((item) => item.id === button.dataset.expenseEdit);
+      if (expense) openExpenseForm(expense);
+    }));
+    document.querySelectorAll("[data-expense-delete]").forEach((button) => button.addEventListener("click", () => deleteExpense(button.dataset.expenseDelete)));
+    document.querySelectorAll("[data-expense-type-edit]").forEach((button) => button.addEventListener("click", () => {
+      const expenseType = expenseTypeById(button.dataset.expenseTypeEdit);
+      if (expenseType) openExpenseTypeForm(expenseType);
+    }));
+    document.querySelectorAll("[data-expense-type-delete]").forEach((button) => button.addEventListener("click", () => deleteExpenseType(button.dataset.expenseTypeDelete)));
     document.querySelectorAll("[data-month-edit]").forEach((input) => input.addEventListener("change", () => {
       saveMonthlyStatement(input.dataset.cardId, input.dataset.month, input.dataset.monthEdit, input.value);
     }));
@@ -1689,6 +2592,20 @@ import {
     if (statementFile) statementFile.addEventListener("change", () => processStatementFile(statementFile.files[0]));
     const spreadsheetFile = document.getElementById("spreadsheet-file");
     if (spreadsheetFile) spreadsheetFile.addEventListener("change", () => processSpreadsheetFile(spreadsheetFile.files[0]));
+    const salaryFile = document.getElementById("salary-import-file");
+    if (salaryFile) salaryFile.addEventListener("change", () => processSalaryUpload(salaryFile.files[0]));
+    const expenseFile = document.getElementById("expense-import-file");
+    if (expenseFile) expenseFile.addEventListener("change", () => processExpenseUpload(expenseFile.files[0]));
+    const expenseMonthFilter = document.getElementById("expense-report-month");
+    if (expenseMonthFilter) expenseMonthFilter.addEventListener("change", () => {
+      expenseReportMonth = expenseMonthFilter.value;
+      render();
+    });
+    const expenseYearFilter = document.getElementById("expense-report-year");
+    if (expenseYearFilter) expenseYearFilter.addEventListener("change", () => {
+      expenseReportYear = Number(expenseYearFilter.value);
+      render();
+    });
     document.querySelectorAll("[data-column-map]").forEach((select) => select.addEventListener("change", () => {
       importState.spreadsheetMapping[select.dataset.columnMap] = select.value;
       importState.rows = [];
@@ -1727,7 +2644,7 @@ import {
       importState.rows.forEach((row) => { row.selected = selectAllImport.checked; });
       render();
     });
-    const monthInputs = ["dashboard-month", "transaction-month", "payment-month", "salary-report-month"].map((elementId) => document.getElementById(elementId)).filter(Boolean);
+    const monthInputs = ["dashboard-month", "transaction-month", "payment-month"].map((elementId) => document.getElementById(elementId)).filter(Boolean);
     monthInputs.forEach((input) => input.addEventListener("change", () => {
       periodMonth = input.value;
       render();
@@ -1767,18 +2684,147 @@ import {
       else sessionStorage.removeItem("ledgerly.dashboard-line-chart-card-filter");
       render();
     });
-    const sheetYear = document.getElementById("monthly-sheet-year");
-    if (sheetYear) sheetYear.addEventListener("change", () => {
-      reportYear = Number(sheetYear.value);
+    const utilizationMonthFilter = document.getElementById("utilization-month");
+    if (utilizationMonthFilter) utilizationMonthFilter.addEventListener("change", () => {
+      utilizationMonth = utilizationMonthFilter.value;
+      sessionStorage.setItem("ledgerly.utilization-month", utilizationMonth);
       render();
     });
-    const sheetCardFilter = document.getElementById("monthly-sheet-card-filter");
-    if (sheetCardFilter) sheetCardFilter.addEventListener("change", () => {
-      monthlyCardFilterId = sheetCardFilter.value;
+    const bindSearchableFilter = (id, onSelect) => {
+      const picker = document.querySelector(`[data-searchable-filter="${id}"]`);
+      const search = document.getElementById(`${id}-search`);
+      const options = Array.from(document.querySelectorAll(`[data-searchable-filter-option="${id}"]`));
+      if (picker) picker.addEventListener("toggle", () => {
+        if (picker.open) search?.focus();
+      });
+      if (search) search.addEventListener("input", () => {
+        const terms = search.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+        options.forEach((option) => {
+          option.hidden = !terms.every((term) => option.dataset.filterLabel.includes(term));
+        });
+      });
+      options.forEach((option) => option.addEventListener("click", () => onSelect(option.dataset.filterValue)));
+    };
+    bindSearchableFilter("monthly-sheet-year", (value) => {
+      reportYear = Number(value);
+      render();
+    });
+    bindSearchableFilter("monthly-sheet-card-filter", (value) => {
+      monthlyCardFilterId = value;
       if (monthlyCardFilterId) sessionStorage.setItem("ledgerly.monthly-card-filter", monthlyCardFilterId);
       else sessionStorage.removeItem("ledgerly.monthly-card-filter");
       render();
     });
+    bindSearchableFilter("monthly-sheet-payroll-cutoff", (value) => {
+      monthlySheetPayrollCutoff = value;
+      sessionStorage.setItem("ledgerly.monthly-sheet-payroll-cutoff", monthlySheetPayrollCutoff);
+      render();
+    });
+    bindSearchableFilter("people-income-year", (value) => {
+      peopleIncomeYear = Number(value);
+      sessionStorage.setItem("ledgerly.people-income-year", String(peopleIncomeYear));
+      render();
+    });
+    bindSearchableFilter("people-income-person", (value) => {
+      peopleIncomePersonId = value;
+      if (peopleIncomePersonId) sessionStorage.setItem("ledgerly.people-income-person", peopleIncomePersonId);
+      else sessionStorage.removeItem("ledgerly.people-income-person");
+      render();
+    });
+    const peopleMonthSearch = document.getElementById("people-income-month-search");
+    const peopleMonthPicker = document.querySelector(".people-income-month-picker");
+    const peopleMonthOptions = Array.from(document.querySelectorAll(".people-income-month-picker .month-filter-option"));
+    const peopleMonthApply = document.querySelector('[data-people-month-action="apply"]');
+    const updatePeopleMonthApply = () => {
+      if (peopleMonthApply) peopleMonthApply.disabled = !peopleMonthOptions.some((option) => option.querySelector("input").checked);
+    };
+    if (peopleMonthPicker) peopleMonthPicker.addEventListener("toggle", () => {
+      if (peopleMonthPicker.open) peopleMonthSearch?.focus();
+    });
+    if (peopleMonthSearch) peopleMonthSearch.addEventListener("input", () => {
+      const terms = peopleMonthSearch.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+      peopleMonthOptions.forEach((option) => {
+        option.hidden = !terms.every((term) => option.dataset.peopleMonthLabel.includes(term));
+      });
+    });
+    peopleMonthOptions.forEach((option) => option.querySelector("input").addEventListener("change", updatePeopleMonthApply));
+    const selectVisiblePeopleMonths = document.querySelector('[data-people-month-action="select-visible"]');
+    if (selectVisiblePeopleMonths) selectVisiblePeopleMonths.addEventListener("click", () => {
+      peopleMonthOptions.filter((option) => !option.hidden).forEach((option) => { option.querySelector("input").checked = true; });
+      updatePeopleMonthApply();
+    });
+    const clearPeopleMonths = document.querySelector('[data-people-month-action="clear"]');
+    if (clearPeopleMonths) clearPeopleMonths.addEventListener("click", () => {
+      peopleMonthOptions.forEach((option) => { option.querySelector("input").checked = false; });
+      updatePeopleMonthApply();
+    });
+    if (peopleMonthApply) peopleMonthApply.addEventListener("click", () => {
+      peopleIncomeMonths = peopleMonthOptions
+        .filter((option) => option.querySelector("input").checked)
+        .map((option) => Number(option.querySelector("input").value));
+      if (!peopleIncomeMonths.length) {
+        toast("Select at least one month.");
+        return;
+      }
+      sessionStorage.setItem("ledgerly.people-income-months", peopleIncomeMonths.join(","));
+      render();
+    });
+    updatePeopleMonthApply();
+    document.querySelectorAll(".salary-accordion").forEach((accordion) => accordion.addEventListener("toggle", () => {
+      const isPeopleAccordion = accordion.dataset.salaryAccordion === "people";
+      if (isPeopleAccordion) salaryPeopleExpanded = accordion.open;
+      else salaryEntriesExpanded = accordion.open;
+      const storageKey = isPeopleAccordion ? "ledgerly.salary-people-expanded" : "ledgerly.salary-entries-expanded";
+      sessionStorage.setItem(storageKey, String(accordion.open));
+    }));
+    const sheetTotalToggle = document.getElementById("monthly-sheet-show-selected-total");
+    if (sheetTotalToggle) sheetTotalToggle.addEventListener("change", () => {
+      monthlySheetShowSelectedTotal = sheetTotalToggle.checked;
+      sessionStorage.setItem("ledgerly.monthly-sheet-show-selected-total", String(monthlySheetShowSelectedTotal));
+      render();
+    });
+    const sheetMonthSearch = document.getElementById("monthly-sheet-month-search");
+    const sheetMonthPicker = document.querySelector(".months-picker");
+    const monthFilterOptions = Array.from(document.querySelectorAll(".months-picker .month-filter-option"));
+    const applyMonthFilter = document.querySelector('[data-month-filter-action="apply"]');
+    const updateApplyMonthFilter = () => {
+      if (applyMonthFilter) applyMonthFilter.disabled = !monthFilterOptions.some((option) => option.querySelector("input").checked);
+    };
+    if (sheetMonthPicker) sheetMonthPicker.addEventListener("toggle", () => {
+      if (sheetMonthPicker.open) sheetMonthSearch?.focus();
+    });
+    if (sheetMonthSearch) sheetMonthSearch.addEventListener("input", () => {
+      const terms = sheetMonthSearch.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+      monthFilterOptions.forEach((option) => {
+        option.hidden = !terms.every((term) => option.dataset.monthLabel.includes(term));
+      });
+    });
+    monthFilterOptions.forEach((option) => option.querySelector("input").addEventListener("change", updateApplyMonthFilter));
+    const selectVisibleMonths = document.querySelector('[data-month-filter-action="select-visible"]');
+    if (selectVisibleMonths) selectVisibleMonths.addEventListener("click", () => {
+      monthFilterOptions.filter((option) => !option.hidden).forEach((option) => { option.querySelector("input").checked = true; });
+      updateApplyMonthFilter();
+    });
+    const clearMonths = document.querySelector('[data-month-filter-action="clear"]');
+    if (clearMonths) clearMonths.addEventListener("click", () => {
+      monthFilterOptions.forEach((option) => { option.querySelector("input").checked = false; });
+      updateApplyMonthFilter();
+    });
+    if (applyMonthFilter) applyMonthFilter.addEventListener("click", () => {
+      monthlySheetMonths = monthFilterOptions
+        .filter((option) => option.querySelector("input").checked)
+        .map((option) => Number(option.querySelector("input").value));
+      if (!monthlySheetMonths.length) {
+        toast("Select at least one month.");
+        return;
+      }
+      sessionStorage.setItem("ledgerly.monthly-sheet-months", monthlySheetMonths.join(","));
+      sessionStorage.removeItem("ledgerly.monthly-sheet-start-month");
+      sessionStorage.removeItem("ledgerly.monthly-sheet-end-month");
+      render();
+      document.querySelectorAll("#page-content .sheet-scroll").forEach((scroller) => { scroller.scrollLeft = 0; });
+    });
+    updateApplyMonthFilter();
     const sheetViewToggle = document.getElementById("monthly-sheet-view-toggle");
     if (sheetViewToggle) sheetViewToggle.addEventListener("click", () => {
       monthlySheetViewMode = monthlySheetViewMode === "edit" ? "view" : "edit";
@@ -1798,7 +2844,9 @@ import {
 
   document.querySelectorAll(".nav-link,.brand").forEach((element) => element.addEventListener("click", (event) => {
     event.preventDefault();
-    activePage = element.dataset.page || "dashboard";
+    const destination = element.dataset.page || "dashboard";
+    if (temporarilyHiddenPages.has(destination)) return;
+    activePage = destination;
     render();
   }));
   document.getElementById("currency-select").addEventListener("change", (event) => {
